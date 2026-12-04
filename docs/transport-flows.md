@@ -23,7 +23,7 @@ decrypt-later candidate. This table records which hops exist and what protects t
 
 | Hop | Memory content? | Transport | Protection and gap |
 |---|---|---|---|
-| MCP clients (hosted assistants, desktop clients, CLIs) to Munin | yes | Public edge proxy, then tunnel to loopback | Client to edge: TLS 1.3 with hybrid `X25519MLKEM768` observed 2026-12-03 from one test client; other clients may negotiate classical X25519. Edge to origin (tunnel): **untested**. |
+| MCP clients (hosted assistants, desktop clients, CLIs) to Munin | yes | Public edge proxy, then tunnel to loopback | Client to edge: TLS 1.3 with hybrid `X25519MLKEM768` observed 2026-12-03 from one test client; other clients may negotiate classical X25519. Edge to origin (tunnel): `cloudflared` logged `X25519MLKEM768` as its first curve preference on 2026-12-04 (QUIC); not packet-verified. |
 | Co-located consumers to Munin (when configured with a loopback URL) | yes | Plain HTTP on loopback | No network exposure. |
 | `scripts/stdio-bridge.mjs` to a remote Munin | yes | `http:` or `https:` URL as configured | Plain `http:` is permitted by the bridge; use `https:` or a loopback/tunnel target. Untested. |
 | Near-site backup (`scripts/backup-to-nas.sh`, remote mode) | yes (plaintext DB snapshot) | rsync over SSH to the configured host | Confidentiality is the SSH transport only; PQ-hybrid KEX not verified for this pair (BROKKR-179). Untested. |
@@ -45,7 +45,7 @@ decrypt-later candidate. This table records which hops exist and what protects t
 
 ## Open items
 
-- Test the tunnel leg for post-quantum key exchange and record the negotiated group.
+- Packet-verify the negotiated group on the tunnel leg (the log shows the offer, not the result).
 - Record the Node/OpenSSL version on the production host and whether consolidation calls can
   negotiate a hybrid group.
 - Ratatoskr's access path to Munin is not covered here; review it in its own repository.
