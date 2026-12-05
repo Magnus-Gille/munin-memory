@@ -26,3 +26,20 @@ Include:
 ## Scope notes
 
 Munin Memory is primarily designed for self-hosted, single-user deployments. Public internet exposure requires correct reverse-proxy configuration, trusted-header setup for OAuth consent, and standard operational hardening such as HTTPS and restricted host headers.
+
+## Cryptographic posture (post-quantum readiness)
+
+Last reviewed: 2026-12-06. Detail and the per-hop table: [`docs/transport-flows.md`](docs/transport-flows.md).
+
+**What Munin itself uses.** Only symmetric and hash-based primitives: AES-256-GCM (confidential OAuth client secrets at rest), HMAC-SHA256, SHA-256 (token and PKCE S256 hashing). These are not broken by a quantum computer at current key sizes. Munin does no public-key key exchange of its own.
+
+**What depends on your deployment.** Confidentiality of memory content in transit comes from the layer in front of Munin. Long-lived memory content is a harvest-now, decrypt-later target, so any hop that relies only on a classical key exchange (plain TLS or SSH without a hybrid group, WireGuard/Tailscale X25519) is the weak point, not Munin's own code.
+
+**Recommended settings.**
+- Keep the default loopback bind (`MUNIN_HTTP_HOST=127.0.0.1`) and put a TLS-terminating edge in front. Prefer an edge that negotiates a hybrid group such as `X25519MLKEM768`.
+- Do not carry memory content over plain HTTP on a mesh or LAN address.
+- Use a certificate chain without ECDSA P-256 CAs where your provider lets you choose, and monitor for it.
+- Use an SSH build and configuration with a hybrid key exchange for backup and migration (`rsync`/`scp`) paths.
+- Keep offsite backups client-side encrypted (symmetric); see `docs/offsite-backup.md`.
+
+The wider Grimnir estate keeps its own inventory in [`docs/pqc-crypto-inventory.md`](https://github.com/Magnus-Gille/grimnir/blob/main/docs/pqc-crypto-inventory.md). Re-review this section whenever a transport or consumer is added.
