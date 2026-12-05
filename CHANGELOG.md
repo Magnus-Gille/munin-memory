@@ -10,6 +10,10 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- `scripts/check-tls-posture.mjs` (MUNIN-458): checks a live endpoint's verified chain for ECDSA
+  P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
+  leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic
+  test with induced failures.
 - `SECURITY.md` "Cryptographic posture" section (MUNIN-460): primitives Munin uses, what depends on
   the deployment (edge TLS groups, P-256 CA chains, mesh-only hops, SSH KEX, offsite crypt, LLM
   calls), and the open December 2026 follow-ups, with a last-reviewed date.

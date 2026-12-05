@@ -72,6 +72,14 @@ listed in [docs/transport-flows.md](docs/transport-flows.md). The ones that matt
 - **Consolidation LLM calls** (only when enabled) carry log text to `MUNIN_LLM_BASE_URL` over the
   host's Node/OpenSSL TLS stack. Hybrid groups need OpenSSL 3.5 or later.
 
+### Checking a deployment
+
+`node scripts/check-tls-posture.mjs --host <public-host> [--expect-leaf-key ec-prime256v1]` checks the
+live endpoint and prints one JSON line: it fails (exit 2) if any CA in the verified chain has a
+P-256 key, and warns (exit 1) if the server refuses a handshake restricted to `X25519MLKEM768` or the
+leaf key type differs from the expectation. It needs Node built with OpenSSL 3.5 or later. Run it
+from a timer or a monitoring probe outside the host being checked.
+
 ### Open follow-ups (December 2026 review)
 
 - Verify the served public chain has no P-256 CA before 2027-03-15, and alert on regression
