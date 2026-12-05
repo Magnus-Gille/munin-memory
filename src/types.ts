@@ -388,6 +388,8 @@ export interface QueryResult {
   key?: string | null;
   entry_type?: EntryType;
   content_preview?: string;
+  /** Set when the preview is a match-near window (MUNIN-447): UTF-16 offset of its start. */
+  content_preview_offset?: number;
   tags?: string[];
   created_at?: string;
   updated_at?: string;
