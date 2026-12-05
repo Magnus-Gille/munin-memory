@@ -1645,12 +1645,17 @@ function formatQueryResult(
   // Trust verdict from FULL content (not the truncated preview) so a payload past
   // the preview window still flags AND marks the emitted preview (#152, Codex).
   const previewUntrusted = shouldWrapAsUntrusted(entry.content, parsed.tags);
+  // Opt-in match-near window (MUNIN-447): same length as the prefix, never
+  // changes ranking or which entries are returned.
+  const nearMatch = queryLower && queryPreviewMode() === "match"
+    ? matchPreview(entry.content, queryLower)
+    : null;
   const result: QueryResult = {
     id: entry.id,
     namespace: entry.namespace,
     key: entry.key,
     entry_type: entry.entry_type,
-    content_preview: safenPreview(contentPreview(entry.content), parsed.tags, previewUntrusted).text,
+    content_preview: safenPreview(nearMatch?.text ?? contentPreview(entry.content), parsed.tags, previewUntrusted).text,
     tags: parsed.tags,
     created_at: entry.created_at,
     updated_at: entry.updated_at,
@@ -1660,6 +1665,9 @@ function formatQueryResult(
     classification: entry.classification,
     provenance: buildProvenance(entry.agent_id, entry.owner_principal_id),
   };
+  if (nearMatch) {
+    result.content_preview_offset = nearMatch.offset;
+  }
   if (isEntryExpired(entry)) {
     result.expired = true;
   }
@@ -2210,6 +2218,7 @@ import {
   type TrackedStatusAssessment,
 } from "./internal/reranker.js";
 import { compactToolResponseText, isToolEnabled, resolveResponseMode, resolveToolProfile, type ToolProfile } from "./surface.js";
+import { matchPreview, queryPreviewMode } from "./match-preview.js";
 const DEFAULT_ORIENT_DETAIL: OrientDetail = "compact";
 const DEFAULT_ORIENT_RESPONSE_CHARACTER_BUDGET = 24_000;
 const MIN_ORIENT_RESPONSE_CHARACTER_BUDGET = 4_000;

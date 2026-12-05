@@ -218,6 +218,7 @@ All configuration is via environment variables. Copy `.env.example` for a starti
 | `MUNIN_PROFILE` | — | Optional hardware preset: `zero-appliance`, `zero-plus`, or `full-node` |
 | `MUNIN_TOOL_PROFILE` | `full` | `core` exposes only the eight everyday tools; a comma-separated list selects an explicit set. This roughly halves the tool list re-sent with every model request. |
 | `MUNIN_RESPONSE_MODE` | `full` | `compact` drops redundant metadata from query, orient and write responses. Content, safety flags and degradation signals are kept. |
+| `MUNIN_QUERY_PREVIEW` | `prefix` | `match` shows a same-length `memory_query` preview window around the best literal match of the query instead of the first 500 chars, and adds `content_preview_offset`. Ranking and returned entries are unchanged. |
 | `MUNIN_EMBEDDINGS_ENABLED` | `true` | Enable semantic search |
 | `MUNIN_EMBEDDINGS_MODEL` | profile-dependent; otherwise `Xenova/bge-small-en-v1.5` | Local embedding model |
 | `MUNIN_EMBEDDINGS_REVISION` | built-in BGE/MiniLM commit pins | Immutable 40-character Hugging Face commit SHA; required for custom models |
@@ -451,7 +452,10 @@ The included deployment path is a generic systemd-oriented starting point:
 4. **Configure OAuth** — set `MUNIN_OAUTH_ISSUER_URL` to your public domain and configure `MUNIN_OAUTH_TRUSTED_USER_HEADER` + `MUNIN_OAUTH_TRUSTED_USER_VALUE` as the trusted proxy gate. For multi-principal consent, also set `MUNIN_OAUTH_IDENTITY_HEADER` to the proxy-authenticated user's email header.
 
 The script renders the placeholders in `munin-memory.service`, refuses to deploy
-over an existing Git checkout, and does not copy `.env` or database files. Review
+over an existing Git checkout, and does not copy `.env` or database files. It
+deploys only from a clean git tree and records the deployed SHA in
+`~/munin-memory/.deployed-commit` after the service restarts
+(`MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and marks the value `-dirty`). Review
 the service user, paths, reverse-proxy trust boundary, and backup location for your
 host before enabling it.
 

@@ -3449,7 +3449,9 @@ export function storeEmbedding(
       "INSERT INTO entries_vec (entry_id, embedding) VALUES (?, ?)",
     ).run(entryId, embedding);
     db.prepare(
-      "UPDATE entries SET embedding_status = 'generated', embedding_model = ?, embedding_identity = ? WHERE id = ?",
+      `UPDATE entries SET embedding_status = 'generated', embedding_model = ?, embedding_identity = ?,
+              embedding_claimed_at = NULL, embedding_claim_token = NULL
+        WHERE id = ?`,
     ).run(model, identity ?? null, entryId);
   })();
 }
