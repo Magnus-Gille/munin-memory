@@ -1455,6 +1455,25 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 33,
+    description: "Explicit embedding claim ownership: claimed_at + claim token (MUNIN-170)",
+    up: (db) => {
+      // Lets the embedding worker reset only claims older than a timeout and
+      // guard finalization by claim token, instead of treating every
+      // 'processing' row as an orphan. Existing 'processing' rows keep NULL
+      // claim fields and are reset as legacy orphans on the next sweep.
+      const columns = new Set(
+        (db.prepare("PRAGMA table_info(entries)").all() as Array<{ name: string }>).map((c) => c.name),
+      );
+      if (!columns.has("embedding_claimed_at")) {
+        db.exec("ALTER TABLE entries ADD COLUMN embedding_claimed_at TEXT");
+      }
+      if (!columns.has("embedding_claim_token")) {
+        db.exec("ALTER TABLE entries ADD COLUMN embedding_claim_token TEXT");
+      }
+    },
+  },
 ];
 
 /**

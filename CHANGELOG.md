@@ -29,6 +29,13 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- Embedding worker claims are now owned explicitly (MUNIN-170). Migration v33 adds
+  `entries.embedding_claimed_at` and `entries.embedding_claim_token`; each claim stamps both, and
+  the generated/failed/requeue writes require the claiming worker's token, so a worker can never
+  overwrite a row another worker has reclaimed. Only claims older than 5 minutes (or legacy claims
+  with no timestamp) are reset, and that sweep now runs before every batch as well as at startup,
+  so a concurrent worker's in-flight row is no longer reset and an orphan still heals within
+  minutes without a restart.
 - `scripts/deploy-rpi.sh` now writes `~/munin-memory/.deployed-commit` (full SHA plus newline, the
   format Grimnir's deploy uses) after a successful server restart, so drift checks see the running
   revision (MUNIN-449). It refuses to deploy from a dirty tree (uncommitted or untracked files) or

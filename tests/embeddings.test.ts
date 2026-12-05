@@ -34,6 +34,7 @@ import {
   stopEmbeddingWorker,
   resetOrphanedProcessingRows,
   _embeddingConfig,
+  _getWorkerClaimTokenForTesting,
   getEmbeddingCacheDir,
   VALID_DTYPES,
   resolveEmbeddingsDtype,
@@ -696,6 +697,112 @@ describe("background worker", () => {
     expect(after.embedding_status).toBe("pending");
     // updated_at must NOT be disturbed (no CAS/content-change side effect)
     expect(after.updated_at).toBe(before);
+  });
+
+  it("does not reset a fresh claim another process holds in-flight (MUNIN-170)", () => {
+    const { id } = writeState(db, "test/ns", "inflight", "held by another worker", []);
+    // A second connection stands in for a concurrent worker process.
+    const other = new Database(TEST_DB_PATH);
+    try {
+      other
+        .prepare(
+          "UPDATE entries SET embedding_status = 'processing', embedding_claimed_at = ?, embedding_claim_token = 'other-worker' WHERE id = ?",
+        )
+        .run(new Date().toISOString(), id);
+    } finally {
+      other.close();
+    }
+
+    expect(resetOrphanedProcessingRows(db)).toBe(0);
+    const held = db
+      .prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id) as { embedding_status: string; embedding_claim_token: string };
+    expect(held).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+
+    // Once the claim is older than the timeout it is an orphan and is reset.
+    expect(resetOrphanedProcessingRows(db, Date.now() + _embeddingConfig.claimTimeoutMs + 1_000)).toBe(1);
+    const reset = db
+      .prepare("SELECT embedding_status, embedding_claimed_at, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id);
+    expect(reset).toEqual({ embedding_status: "pending", embedding_claimed_at: null, embedding_claim_token: null });
+  });
+
+  it.skipIf(!vecAvailable)("stamps claims with this worker's token and clears them on success", async () => {
+    const { id } = writeState(db, "test/ns", "stamped", "content about cats", []);
+    const seen: Array<{ status: string; token: string | null; at: string | null }> = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    _setExtractorForTesting(((text: string, opts: any) => {
+      seen.push(
+        db.prepare("SELECT embedding_status AS status, embedding_claim_token AS token, embedding_claimed_at AS at FROM entries WHERE id = ?")
+          .get(id) as { status: string; token: string | null; at: string | null },
+      );
+      return mockExtractor(text, opts);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any);
+
+    startEmbeddingWorker(db);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await stopEmbeddingWorker();
+
+    expect(seen[0].status).toBe("processing");
+    expect(seen[0].token).toBe(_getWorkerClaimTokenForTesting());
+    expect(seen[0].at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    const after = db
+      .prepare("SELECT embedding_status, embedding_claimed_at, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id);
+    expect(after).toEqual({ embedding_status: "generated", embedding_claimed_at: null, embedding_claim_token: null });
+  });
+
+  it.skipIf(!vecAvailable)("does not finalize a row another worker reclaimed mid-embedding (MUNIN-170)", async () => {
+    const { id } = writeState(db, "test/ns", "stolen", "content about cats", []);
+    let stolen = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    _setExtractorForTesting(((text: string, opts: any) => {
+      if (!stolen) {
+        stolen = true;
+        db.prepare(
+          "UPDATE entries SET embedding_claim_token = 'other-worker', embedding_claimed_at = ? WHERE id = ?",
+        ).run(new Date().toISOString(), id);
+      }
+      return mockExtractor(text, opts);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any);
+
+    startEmbeddingWorker(db);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await stopEmbeddingWorker();
+
+    const row = db
+      .prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id);
+    expect(row).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+    expect(db.prepare("SELECT 1 FROM entries_vec WHERE entry_id = ?").get(id)).toBeUndefined();
+  });
+
+  it.skipIf(!vecAvailable)("does not mark failed a row another worker reclaimed (MUNIN-170)", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { id } = writeState(db, "test/ns", "stolen-fail", "content about cats", []);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      _setExtractorForTesting((() => {
+        db.prepare(
+          "UPDATE entries SET embedding_claim_token = 'other-worker', embedding_claimed_at = ? WHERE id = ?",
+        ).run(new Date().toISOString(), id);
+        return Promise.reject(new Error("model crashed"));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      }) as any);
+
+      startEmbeddingWorker(db);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await stopEmbeddingWorker();
+
+      const row = db
+        .prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?")
+        .get(id);
+      expect(row).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it.skipIf(!vecAvailable)("reclaims and embeds an orphaned 'processing' row via startup", async () => {
