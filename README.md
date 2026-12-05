@@ -451,7 +451,10 @@ The included deployment path is a generic systemd-oriented starting point:
 4. **Configure OAuth** — set `MUNIN_OAUTH_ISSUER_URL` to your public domain and configure `MUNIN_OAUTH_TRUSTED_USER_HEADER` + `MUNIN_OAUTH_TRUSTED_USER_VALUE` as the trusted proxy gate. For multi-principal consent, also set `MUNIN_OAUTH_IDENTITY_HEADER` to the proxy-authenticated user's email header.
 
 The script renders the placeholders in `munin-memory.service`, refuses to deploy
-over an existing Git checkout, and does not copy `.env` or database files. Review
+over an existing Git checkout, and does not copy `.env` or database files. It
+deploys only from a clean git tree and records the deployed SHA in
+`~/munin-memory/.deployed-commit` after the service restarts
+(`MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and marks the value `-dirty`). Review
 the service user, paths, reverse-proxy trust boundary, and backup location for your
 host before enabling it.
 

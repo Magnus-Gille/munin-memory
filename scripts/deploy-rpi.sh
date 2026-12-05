@@ -8,6 +8,13 @@ set -euo pipefail
 #   - Bridge: stdio-to-HTTP proxy for Claude Code (connects to remote server)
 #
 # By default, deploys both. Use flags to deploy only one.
+#
+# After a successful server restart, writes the deployed commit (full SHA plus
+# a newline) to ${REMOTE_DIR}/.deployed-commit, the same marker Grimnir's
+# deploy writes, so drift checks see the revision that is actually running.
+# The local tree must be a clean git checkout. Set MUNIN_DEPLOY_ALLOW_DIRTY=1
+# to deploy anyway; the marker then reads "<sha>-dirty" (or "unknown-dirty"
+# outside git) so it can never be mistaken for a clean revision.
 
 resolve_host() {
   local input="$1"
@@ -36,6 +43,30 @@ DEPLOY_ACCOUNT="${DEPLOY_USER:-$(id -un)}"
 case "$DEPLOY_ACCOUNT" in
   ''|*[!a-zA-Z0-9._-]*) echo "Error: DEPLOY_USER contains unsupported characters" >&2; exit 1 ;;
 esac
+# Resolve the commit being deployed before touching the host.
+resolve_deploy_commit() {
+  local sha
+  if ! sha=$(git rev-parse --verify HEAD 2>/dev/null); then
+    if [[ "${MUNIN_DEPLOY_ALLOW_DIRTY:-}" == "1" ]]; then
+      echo "unknown-dirty"
+      return
+    fi
+    echo "Error: not a git checkout; cannot record the deployed commit (set MUNIN_DEPLOY_ALLOW_DIRTY=1 to override)" >&2
+    exit 1
+  fi
+  if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+    if [[ "${MUNIN_DEPLOY_ALLOW_DIRTY:-}" == "1" ]]; then
+      echo "Warning: working tree is dirty; marker will read ${sha}-dirty" >&2
+      echo "${sha}-dirty"
+      return
+    fi
+    echo "Error: working tree has uncommitted or untracked changes; commit them or deploy from a clean worktree (set MUNIN_DEPLOY_ALLOW_DIRTY=1 to override)" >&2
+    exit 1
+  fi
+  echo "$sha"
+}
+DEPLOY_COMMIT=$(resolve_deploy_commit)
+
 HOST=$(resolve_host "${1:?Usage: $0 <pi-hostname-or-ip> [--bridge-only|--server-only]}")
 MODE="${2:-both}"
 REMOTE_DIR="/home/${DEPLOY_ACCOUNT}/munin-memory"
@@ -57,6 +88,7 @@ rsync -avz \
   --exclude .claude \
   --exclude AGENTS.md \
   --exclude STATUS.md \
+  --exclude .deployed-commit \
   --exclude 'benchmark/data/raw/' \
   --exclude 'benchmark/data/cache/' \
   --exclude 'benchmark/generated/' \
@@ -80,6 +112,9 @@ if [[ "$MODE" != "--bridge-only" ]]; then
   ssh "${DEPLOY_ACCOUNT}@${HOST}" "sudo systemctl restart munin-memory"
   sleep 2
   ssh "${DEPLOY_ACCOUNT}@${HOST}" "sudo systemctl status munin-memory --no-pager"
+
+  echo "==> Recording deployed commit ${DEPLOY_COMMIT}..."
+  ssh "${DEPLOY_ACCOUNT}@${HOST}" "printf '%s\\n' '${DEPLOY_COMMIT}' > '${REMOTE_DIR}/.deployed-commit.tmp' && mv '${REMOTE_DIR}/.deployed-commit.tmp' '${REMOTE_DIR}/.deployed-commit'"
 
   echo ""
   echo "Server running at http://${HOST}:3030"

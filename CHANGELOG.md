@@ -24,6 +24,11 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- `scripts/deploy-rpi.sh` now writes `~/munin-memory/.deployed-commit` (full SHA plus newline, the
+  format Grimnir's deploy uses) after a successful server restart, so drift checks see the running
+  revision (MUNIN-449). It refuses to deploy from a dirty tree (uncommitted or untracked files) or
+  from outside a git checkout; `MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and the marker then reads
+  `<sha>-dirty` or `unknown-dirty`.
 - `memory_narrative` no longer lists each log twice in its timeline (once as
   `log`, once as its `log_append` audit row). The audit row is still returned
   under `sources` with `include_sources` (MUNIN-278 item 4).
