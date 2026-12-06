@@ -31,14 +31,15 @@ Munin Memory is primarily designed for self-hosted, single-user deployments. Pub
 
 Last reviewed: 2026-12-06. Detail and the per-hop table: [`docs/transport-flows.md`](docs/transport-flows.md).
 
-**What Munin itself uses.** Only symmetric and hash-based primitives: AES-256-GCM (confidential OAuth client secrets at rest), HMAC-SHA256, SHA-256 (token and PKCE S256 hashing). These are not broken by a quantum computer at current key sizes. Munin does no public-key key exchange of its own.
+**What Munin itself uses.** Only symmetric and hash-based primitives: AES-256-GCM (confidential OAuth client secrets at rest), HMAC-SHA256, SHA-256 (token and PKCE S256 hashing). These are not broken by a quantum computer at current key sizes, provided the configured secret is high-entropy: the client-secret wrap key is a plain SHA-256 of `MUNIN_OAUTH_CLIENT_SECRET_KEY` (falling back to `MUNIN_API_KEY`), so use a long random value. Munin has no public-key primitives of its own, but it is a TLS client on two paths: the opt-in consolidation call to `MUNIN_LLM_BASE_URL` (default OpenRouter, carries memory log text) and the one-time embedding model download.
 
 **What depends on your deployment.** Confidentiality of memory content in transit comes from the layer in front of Munin. Long-lived memory content is a harvest-now, decrypt-later target, so any hop that relies only on a classical key exchange (plain TLS or SSH without a hybrid group, WireGuard/Tailscale X25519) is the weak point, not Munin's own code.
 
 **Recommended settings.**
 - Keep the default loopback bind (`MUNIN_HTTP_HOST=127.0.0.1`) and put a TLS-terminating edge in front. Prefer an edge that negotiates a hybrid group such as `X25519MLKEM768`.
 - Do not carry memory content over plain HTTP on a mesh or LAN address.
-- Use a certificate chain without ECDSA P-256 CAs where your provider lets you choose, and monitor for it.
+- Treat bearer tokens like memory content: do not send them over plain HTTP or a classical-only channel. The stdio bridge permits `http:` URLs, and Munin Zero is a documented plain-HTTP LAN exception; keep both off untrusted networks.
+- For the consolidation path, use a hybrid-capable Node/OpenSSL build, or point `MUNIN_LLM_BASE_URL` at a local endpoint (which may be plain HTTP on loopback only).
 - Use an SSH build and configuration with a hybrid key exchange for backup and migration (`rsync`/`scp`) paths.
 - Keep offsite backups client-side encrypted (symmetric); see `docs/offsite-backup.md`.
 
