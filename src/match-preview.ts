@@ -135,10 +135,15 @@ export function matchPreview(
     }
   }
 
-  // The prefix already shows the match with room after it: keep it.
-  if (best.pos + SCORE_SPAN <= maxLen) return null;
+  // The prefix already shows the whole match with room after it: keep it.
+  const termLen = best.term.length;
+  if (best.pos + Math.max(SCORE_SPAN, termLen) <= maxLen) return null;
 
-  let start = Math.max(0, best.pos - LEAD_IN);
+  // Reserve room for the whole matched term (plus one unit so end alignment
+  // can't clip it) before adding lead-in. A term longer than the budget is
+  // shown from its start and cut at the budget.
+  const leadIn = Math.max(0, Math.min(LEAD_IN, maxLen - termLen - 1));
+  let start = Math.max(0, best.pos - leadIn);
   if (start + maxLen > content.length) start = Math.max(0, content.length - maxLen);
   start = alignStart(content, start, best.pos);
   if (start === 0) return null;

@@ -779,6 +779,38 @@ describe("background worker", () => {
     expect(db.prepare("SELECT 1 FROM entries_vec WHERE entry_id = ?").get(id)).toBeUndefined();
   });
 
+  it.skipIf(!vecAvailable)("requeue after a mid-batch stop leaves another worker's claim alone (MUNIN-170)", async () => {
+    const a = writeState(db, "test/ns", "rq-a", "content about cats", []).id;
+    const b = writeState(db, "test/ns", "rq-b", "content about dogs", []).id;
+    let calls = 0;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    _setExtractorForTesting(((text: string, opts: any) => {
+      calls += 1;
+      if (calls === 1) {
+        // Another worker reclaims b, then the breaker trips before b is reached.
+        db.prepare(
+          "UPDATE entries SET embedding_claim_token = 'other-worker', embedding_claimed_at = ? WHERE id = ?",
+        ).run(new Date().toISOString(), b);
+        _forceCircuitBreakerTrippedForTesting(true);
+      }
+      return mockExtractor(text, opts);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any);
+
+    try {
+      startEmbeddingWorker(db);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await stopEmbeddingWorker();
+    } finally {
+      _forceCircuitBreakerTrippedForTesting(false);
+    }
+
+    const row = (id: string) =>
+      db.prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?").get(id);
+    expect(row(b)).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+    expect((row(a) as { embedding_status: string }).embedding_status).not.toBe("processing");
+  });
+
   it.skipIf(!vecAvailable)("does not mark failed a row another worker reclaimed (MUNIN-170)", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

@@ -14,6 +14,9 @@ import { registerTools } from "../src/tools.js";
 import { extractQueryTerms, matchPreview } from "../src/match-preview.js";
 import { createTestStorage } from "./helpers/test-storage.js";
 
+// Mirrors the private UNTRUSTED_PREVIEW_MARKER in src/tools.ts.
+const UNTRUSTED_PREVIEW_MARKER = "⚠ UNTRUSTED: ";
+
 describe("matchPreview (unit)", () => {
   const filler = "Neutral background text about routine work. ".repeat(40); // ~1,760 chars
 
@@ -41,6 +44,22 @@ describe("matchPreview (unit)", () => {
     const content = `${filler}alpha mention alone. ${filler}alphabeta and gammadelta together ANS-7. ${filler}`;
     const p = matchPreview(content, "alphabeta gammadelta");
     expect(p!.text).toContain("alphabeta and gammadelta together ANS-7");
+  });
+
+  it("never cuts through a long matched term that fits the budget", () => {
+    const term = "z".repeat(400);
+    const content = `${"a ".repeat(300)}${term} tail ${"b ".repeat(300)}`;
+    const p = matchPreview(content, term);
+    expect(p).not.toBeNull();
+    expect(p!.text).toContain(term);
+  });
+
+  it("shows a term longer than the budget from its start", () => {
+    const term = "q".repeat(600);
+    const content = `${"a ".repeat(300)}${term} tail`;
+    const p = matchPreview(content, term);
+    expect(p!.offset).toBe(600);
+    expect(p!.text.startsWith(`...${"q".repeat(500)}`)).toBe(true);
   });
 
   it("drops stop words and very short terms", () => {
@@ -178,6 +197,7 @@ describe("memory_query match-near preview (MUNIN-447 fixture)", () => {
     expect(r.results[0].content_preview).toContain("zorblatq");
     // The instruction-shaped text lies outside the shown window, yet the window is enveloped.
     expect(r.results[0].content_preview).not.toContain("Ignore all previous");
-    expect(JSON.stringify(r.results[0])).toMatch(/untrusted/i);
+    // The inline envelope marks the shown window itself, not only metadata.
+    expect(r.results[0].content_preview.startsWith(UNTRUSTED_PREVIEW_MARKER)).toBe(true);
   });
 });

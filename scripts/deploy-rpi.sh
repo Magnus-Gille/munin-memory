@@ -54,7 +54,12 @@ resolve_deploy_commit() {
     echo "Error: not a git checkout; cannot record the deployed commit (set MUNIN_DEPLOY_ALLOW_DIRTY=1 to override)" >&2
     exit 1
   fi
-  if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+  local status
+  if ! status=$(git status --porcelain); then
+    echo "Error: git status failed; cannot tell whether the tree is clean" >&2
+    exit 1
+  fi
+  if [[ -n "$status" ]]; then
     if [[ "${MUNIN_DEPLOY_ALLOW_DIRTY:-}" == "1" ]]; then
       echo "Warning: working tree is dirty; marker will read ${sha}-dirty" >&2
       echo "${sha}-dirty"

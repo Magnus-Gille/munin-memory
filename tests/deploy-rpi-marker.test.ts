@@ -155,6 +155,21 @@ describe("deploy-rpi.sh .deployed-commit marker", () => {
     expect(readFileSync(join(f.remote, ".deployed-commit"), "utf8")).toBe("unknown-dirty\n");
   });
 
+  it("refuses when git status itself fails, even with the override unset", () => {
+    const f = makeFixture({ git: true });
+    // A git wrapper that fails only for `status`, like a corrupt index would.
+    writeFileSync(
+      join(f.bin, "git"),
+      `#!/bin/bash\nif [[ "$1" == "status" ]]; then echo "fatal: index file corrupt" >&2; exit 128; fi\nexec ${JSON.stringify(spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim())} "$@"\n`,
+    );
+    chmodSync(join(f.bin, "git"), 0o755);
+    const r = runDeploy(f);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/git status failed/);
+    expect(existsSync(f.sshLog)).toBe(false);
+    expect(existsSync(join(f.remote, ".deployed-commit"))).toBe(false);
+  });
+
   it("does not write the marker when the service restart step fails", () => {
     const f = makeFixture({ git: true });
     writeFileSync(
