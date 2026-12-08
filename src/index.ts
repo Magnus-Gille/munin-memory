@@ -746,6 +746,55 @@ function logHttpLibrarianConfigWarnings(runtimeConfig: LibrarianRuntimeConfig): 
 
 // --- HTTP transport (Express) ---
 
+/** Strip control characters and bound length so client-influenced text cannot forge log lines. */
+function sanitizeLogText(value: string, max = 200): string {
+  return value.slice(0, max).replace(/[\r\n]/g, " ").replace(/[\u0000-\u001f\u007f]/g, "?");
+}
+
+/** HTTP status carried by an error, clamped to 4xx/5xx (default 500). */
+export function httpErrorStatus(err: unknown): number {
+  const e = (err && typeof err === "object" ? err : {}) as { status?: unknown; statusCode?: unknown };
+  const raw = typeof e.status === "number" ? e.status : typeof e.statusCode === "number" ? e.statusCode : 500;
+  return raw >= 400 && raw < 600 ? raw : 500;
+}
+
+/**
+ * Allowlisted, single-line description of an error for logs. Never includes
+ * arbitrary properties (body-parser errors carry the raw request `body`) or
+ * nested causes.
+ */
+export function describeErrorForLog(err: unknown): string {
+  if (!err || typeof err !== "object") return `value=${sanitizeLogText(String(err), 100)}`;
+  const e = err as { name?: unknown; message?: unknown; code?: unknown; type?: unknown };
+  const parts = [`status=${httpErrorStatus(err)}`];
+  if (typeof e.name === "string") parts.push(`name=${sanitizeLogText(e.name, 64)}`);
+  if (typeof e.type === "string" && /^[a-z0-9._-]{1,64}$/i.test(e.type)) parts.push(`type=${e.type}`);
+  if (typeof e.code === "string" && /^[A-Z0-9_]{1,64}$/i.test(e.code)) parts.push(`code=${e.code}`);
+  // Parser errors are excluded: a JSON SyntaxError message quotes the start
+  // of the request body, and body-parser errors carry the body itself.
+  const fromParser = "body" in e || e.name === "SyntaxError" || (typeof e.type === "string" && e.type.startsWith("entity."));
+  if (typeof e.message === "string" && !fromParser) parts.push(`message=${JSON.stringify(sanitizeLogText(e.message))}`);
+  return parts.join(" ");
+}
+
+/** Terminal Express error handler; see createHttpApp. Exported for tests. */
+export function terminalErrorHandler(err: unknown, req: Request, res: Response, _next: NextFunction): void {
+  const status = httpErrorStatus(err);
+  console.error(`[http] request error ${describeErrorForLog(err)} ${describeRequestForLog(req)}`);
+  if (res.headersSent) {
+    // Never hand the original error to Express's finalhandler: it logs the
+    // whole object before checking headersSent.
+    res.destroy();
+    return;
+  }
+  res.status(status).json({ error: status >= 500 ? "server_error" : "invalid_request" });
+}
+
+function describeRequestForLog(req: Request): string {
+  const method = /^[A-Z]{1,16}$/.test(req.method) ? req.method : "?";
+  return `method=${method} path=${sanitizeLogText(req.path)}`;
+}
+
 export function createHttpApp(options: HttpAppOptions): { app: express.Express; oauthProvider: MuninOAuthProvider } {
   const {
     database,
@@ -1023,7 +1072,7 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
       await mcpServer.connect(transport);
       await transport.handleRequest(req, res, body);
     } catch (error) {
-      console.error("MCP request failed:", error);
+      console.error(`MCP request failed: ${describeErrorForLog(error)}`);
       if (!res.headersSent) {
         res.status(500).json({ error: "Internal server error" });
       }
@@ -1038,6 +1087,14 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
     res.setHeader("Allow", "POST");
     res.status(405).json({ error: "Method not allowed" });
   });
+
+  // --- Terminal error handler ---
+  // Express's default handler logs the whole error object (Express >= 5.3),
+  // and body-parser errors carry the raw request body: on /token that is the
+  // client_secret and refresh_token. Log only allowlisted fields and answer
+  // with a generic, payload-free error. The original error never reaches
+  // Express's finalhandler, not even after headers were sent.
+  app.use(terminalErrorHandler);
 
   return { app, oauthProvider };
 }
