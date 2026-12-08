@@ -51,8 +51,13 @@ of the derived key, not reversible to the key). `v1` stays readable forever (no 
 2. Restart; verify existing OAuth clients still authenticate (decrypt via PREVIOUS).
 3. `munin-admin oauth-clients rewrap` (dry run), then `--apply`.
 4. Verify again, then remove `..._KEY_PREVIOUS` and restart.
-5. Reversal at every step before 4: restore the env file (`.prev` from the installer) and restart; v2 rows stay readable
-   because the ring still holds both keys. After 4, reversal is a restore from the step-1 backup.
+5. Reversal never drops the new key while rows may be wrapped under it. Clients registered or re-wrapped after step 2
+   are encrypted under the new key, so restoring the old env file alone would strand them. To roll back at any step:
+   keep both keys in the ring, make the old key active again (swap `..._KEY` and `..._KEY_PREVIOUS`), restart,
+   run `rewrap --apply` so every row is back under the old key, verify, and only then remove the new key.
+6. Restoring the step-1 database backup is disaster recovery, not rollback. It resurrects tokens revoked or consumed
+   during the rotation and discards memory writes made since the backup, so it needs the owner's explicit approval
+   of that data loss, followed by revoking all OAuth tokens issued after the backup.
 
 ### 5. Decoupling the legacy bearer
 
