@@ -303,6 +303,10 @@ export function requireCompleteCalls(chat: ChatFn, caseId: string): ChatFn {
     if (finish !== "stop") {
       throw new Error(`Calibration judge call for ${caseId} did not complete (finish_reason: ${String(finish)}).`);
     }
+    // The M5 gateway reports truncation separately from finish_reason.
+    if ((response as { truncated?: unknown }).truncated === true) {
+      throw new Error(`Calibration judge call for ${caseId} was truncated by the gateway.`);
+    }
     const usage = response.usage;
     if (
       !usage

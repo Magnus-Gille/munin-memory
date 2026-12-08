@@ -277,6 +277,7 @@ describe("calibration rejects incomplete judge calls (Codex review of #393)", ()
   const verdict = JSON.stringify({ correct: true, score: 1, reasoning: "parseable even when truncated" });
   const cases = [
     ["truncated", { model: "m", usage: { prompt_tokens: 1, completion_tokens: 1 }, choices: [{ message: { content: verdict }, finish_reason: "length" }] }, /did not complete/],
+    ["gateway truncation flag", { model: "m", truncated: true, usage: { prompt_tokens: 1, completion_tokens: 1 }, choices: [{ message: { content: verdict }, finish_reason: "stop" }] }, /truncated/],
     ["no usage", { model: "m", choices: [{ message: { content: verdict }, finish_reason: "stop" }] }, /no usage/],
     ["no model", { usage: { prompt_tokens: 1, completion_tokens: 1 }, choices: [{ message: { content: verdict }, finish_reason: "stop" }] }, /no model identity/],
   ] as const;
