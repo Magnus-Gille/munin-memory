@@ -52,6 +52,11 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- The HTTP server now ends its middleware chain with its own error handler. Express 5.3's default
+  handler logs the whole error object, and a body-parser error (for example a `/token` form with
+  more than 1000 parameters) carries the raw body, including `client_secret` and `refresh_token`.
+  Errors are now logged as status, type, method and path only, and answered with a payload-free
+  JSON error. This makes the Express 5.3 bump (#428) safe.
 - Embedding worker claims are now owned explicitly (MUNIN-170). Migration v33 adds
   `entries.embedding_claimed_at` and `entries.embedding_claim_token`; each claim stamps both, and
   the generated/failed/requeue writes require the claiming worker's token, so a worker can never
