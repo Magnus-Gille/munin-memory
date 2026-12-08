@@ -14,9 +14,9 @@ changelog is the canonical record of what moved.
   P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
   leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic
   test with induced failures.
-- `SECURITY.md` "Cryptographic posture" section (MUNIN-460): primitives Munin uses, what depends on
-  the deployment (edge TLS groups, P-256 CA chains, mesh-only hops, SSH KEX, offsite crypt, LLM
-  calls), and the open December 2026 follow-ups, with a last-reviewed date.
+- `SECURITY.md` "Cryptographic posture (post-quantum readiness)" section (MUNIN-460): primitives
+  Munin uses, deployment-dependent transport protection, recommended settings, and how to run the
+  TLS posture check.
 - Opt-in `MUNIN_QUERY_PREVIEW=match` (MUNIN-447): `memory_query` previews show a window of the
   same 500-char budget around the best literal match of the query terms when the match lies past
   the prefix, and report `content_preview_offset`. Ranking, returned ids and the untrusted-content

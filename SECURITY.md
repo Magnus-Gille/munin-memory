@@ -27,63 +27,22 @@ Include:
 
 Munin Memory is primarily designed for self-hosted, single-user deployments. Public internet exposure requires correct reverse-proxy configuration, trusted-header setup for OAuth consent, and standard operational hardening such as HTTPS and restricted host headers.
 
-## Cryptographic posture
+## Cryptographic posture (post-quantum readiness)
 
-Last reviewed: 2026-12-05. Open follow-ups listed at the end; this section is updated when they close.
+Last reviewed: 2026-12-06. Detail and the per-hop table: [`docs/transport-flows.md`](docs/transport-flows.md).
 
-### What Munin itself uses
+**What Munin itself uses.** Only symmetric and hash-based primitives: AES-256-GCM (confidential OAuth client secrets at rest), HMAC-SHA256, SHA-256 (token and PKCE S256 hashing). These are not broken by a quantum computer at current key sizes, provided the configured secret is high-entropy: the client-secret wrap key is a plain SHA-256 of `MUNIN_OAUTH_CLIENT_SECRET_KEY` (falling back to `MUNIN_API_KEY`), so use a long random value. Munin has no public-key primitives of its own, but it is a TLS client on two paths: the opt-in consolidation call to `MUNIN_LLM_BASE_URL` (default OpenRouter, carries memory log text) and the one-time embedding model download.
 
-Munin has no asymmetric cryptography of its own. Everything it computes is symmetric or hash-based,
-from Node's built-in `crypto` module (OpenSSL):
+**What depends on your deployment.** Confidentiality of memory content in inbound transit comes from the layer in front of Munin. Long-lived memory content is a harvest-now, decrypt-later target, so any hop that relies only on a classical key exchange (plain TLS or SSH without a hybrid group, WireGuard/Tailscale X25519) is the weak point, not Munin's own code.
 
-| Purpose | Primitive |
-|---|---|
-| Confidential OAuth client secrets at rest | AES-256-GCM, random 96-bit IV, format tag `enc:v1`. The wrap key is SHA-256 of `MUNIN_OAUTH_CLIENT_SECRET_KEY` (falls back to `MUNIN_API_KEY` when unset). |
-| Bearer tokens, OAuth access/refresh tokens, service tokens, onboarding claims | Stored only as SHA-256 hashes of high-entropy random values and looked up by hash; direct secret comparisons use `timingSafeEqual`. |
-| PKCE | S256 only. |
-| Query cursors, code-health export cursors, review-run handles, rate-limit keys | HMAC-SHA256 with server-side secrets. |
-| Identifiers and tokens | `randomBytes` / `randomUUID` (CSPRNG). |
-| Content fingerprints, idempotency digests | SHA-256 (integrity, not secrecy). |
+**Recommended settings.**
+- Keep the default loopback bind (`MUNIN_HTTP_HOST=127.0.0.1`) and put a TLS-terminating edge in front. Prefer an edge that negotiates a hybrid group such as `X25519MLKEM768`.
+- Do not carry memory content over plain HTTP on a mesh or LAN address.
+- Treat bearer tokens like memory content: do not send them over plain HTTP, prefer a hybrid channel, and rotate tokens if a classical-only path was used. The stdio bridge permits `http:` URLs, and Munin Zero is a documented plain-HTTP LAN exception; keep both off untrusted networks.
+- For the consolidation path, use a hybrid-capable Node/OpenSSL build, or point `MUNIN_LLM_BASE_URL` at a local endpoint (which may be plain HTTP on loopback only).
+- Use an SSH build and configuration with a hybrid key exchange for backup and migration (`rsync`/`scp`) paths.
+- Keep offsite backups client-side encrypted (symmetric); see `docs/offsite-backup.md`.
 
-Large quantum computers are not expected to break these: Grover's algorithm at most halves the
-effective strength of AES-256 and SHA-256, which leaves a wide margin. Stored tokens are hashes of
-random values, so a database copy does not reveal usable credentials.
+**Checking a deployment.** `node scripts/check-tls-posture.mjs --host <public-host> [--expect-leaf-key ec-prime256v1]` prints one JSON line. It fails (exit 2) if any CA in the verified chain has an ECDSA P-256 key (Chrome distrusts those from 2027-03-15). It warns (exit 1) if the server refuses a TLS 1.3 handshake restricted to `X25519MLKEM768`, or if the leaf key type differs from the expectation. It needs Node built with OpenSSL 3.5 or later; run it from a timer or monitoring probe off the checked host.
 
-### What depends on the deployment
-
-Transport confidentiality is the job of whatever sits in front of Munin. Munin binds `127.0.0.1` by
-default and does not terminate TLS. The hops that carry memory content and what protects each are
-listed in [docs/transport-flows.md](docs/transport-flows.md). The ones that matter for
-"harvest now, decrypt later":
-
-- **Public edge (TLS).** Prefer an edge that negotiates the hybrid post-quantum group
-  `X25519MLKEM768` with clients, and the same on the edge-to-origin leg (for Cloudflare Tunnel,
-  current `cloudflared` offers it first).
-- **Certificate chain.** Avoid a CA chain with ECDSA P-256 intermediates or roots: Chrome stops
-  trusting such chains for public TLS from 2027-03-15.
-- **Mesh-only hops.** Do not bind Munin to a Tailscale/WireGuard or LAN address without TLS on top.
-  WireGuard's key exchange is classical X25519 today.
-- **SSH (deploy, near-site backup).** Use an OpenSSH version and configuration that negotiates a
-  hybrid PQ key exchange (`mlkem768x25519-sha256` or `sntrup761x25519-sha512`).
-- **Offsite backup.** The database is encrypted client-side with rclone `crypt` (symmetric:
-  XSalsa20-Poly1305, scrypt-derived keys), so the transport leg only ever carries ciphertext. Keep
-  the crypt password and salt outside Munin and outside the backed-up host
-  ([docs/offsite-backup.md](docs/offsite-backup.md)).
-- **Consolidation LLM calls** (only when enabled) carry log text to `MUNIN_LLM_BASE_URL` over the
-  host's Node/OpenSSL TLS stack. Hybrid groups need OpenSSL 3.5 or later.
-
-### Checking a deployment
-
-`node scripts/check-tls-posture.mjs --host <public-host> [--expect-leaf-key ec-prime256v1]` checks the
-live endpoint and prints one JSON line: it fails (exit 2) if any CA in the verified chain has a
-P-256 key, and warns (exit 1) if the server refuses a handshake restricted to `X25519MLKEM768` or the
-leaf key type differs from the expectation. It needs Node built with OpenSSL 3.5 or later. Run it
-from a timer or a monitoring probe outside the host being checked.
-
-### Open follow-ups (December 2026 review)
-
-- Verify the served public chain has no P-256 CA before 2027-03-15, and alert on regression
-  (served chain, leaf key type, negotiated group).
-- Version-tag every stored hash format and confirm the wrap-key rotation path can also change the
-  algorithm, not only the key.
-- Confirm the Node/OpenSSL version on production hosts negotiates hybrid groups for outbound TLS.
+The wider Grimnir estate keeps its own inventory in [`docs/pqc-crypto-inventory.md`](https://github.com/Magnus-Gille/grimnir/blob/main/docs/pqc-crypto-inventory.md). Re-review this section whenever a transport or consumer is added.
