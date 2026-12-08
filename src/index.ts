@@ -1053,8 +1053,12 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
     const raw = typeof e.status === "number" ? e.status : typeof e.statusCode === "number" ? e.statusCode : 500;
     const status = raw >= 400 && raw < 600 ? raw : 500;
     const type = typeof e.type === "string" && /^[a-z0-9._-]{1,64}$/i.test(e.type) ? e.type : undefined;
+    // The path is client-controlled: strip line breaks and other control
+    // characters and bound its length so it cannot forge log lines.
+    const safePath = req.path.slice(0, 200).replace(/[\r\n]/g, "").replace(/[\u0000-\u001f\u007f]/g, "?");
+    const safeMethod = /^[A-Z]{1,16}$/.test(req.method) ? req.method : "?";
     console.error(
-      `[http] request error status=${status}${type ? ` type=${type}` : ""} method=${req.method} path=${req.path}`,
+      `[http] request error status=${status}${type ? ` type=${type}` : ""} method=${safeMethod} path=${safePath}`,
     );
     res.status(status).json({ error: status >= 500 ? "server_error" : "invalid_request" });
   });
