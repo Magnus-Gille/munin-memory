@@ -1204,7 +1204,9 @@ Global flags:
 function openDb(dbPath: string | undefined, init: boolean, readOnly = false): Database.Database {
   const resolved = resolveDbPath(dbPath);
   if (readOnly) {
-    // Dry runs must not migrate, switch journal mode or fix permissions.
+    // Dry runs must not migrate, switch journal mode or fix permissions. Like
+    // any SQLite reader of a WAL database, the connection may still create or
+    // touch the -wal/-shm sidecar files; the database file itself is not written.
     return new Database(resolved, { readonly: true, fileMustExist: true });
   }
   if (!init && !existsSync(resolved)) {
@@ -1746,7 +1748,9 @@ function readWrapKeyMaterial(filePath: string | undefined, envName: string, mode
   }
   if (value !== undefined && filePath) value = value.replace(/\r?\n$/, "");
   if (value !== undefined && mode === "trim") value = value.trim();
-  if (!value || value.trim() === "") {
+  // Exact mode mirrors the server, which accepts any non-empty legacy key
+  // (even whitespace-only); trim mode has already trimmed.
+  if (!value) {
     throw new Error(`Missing key: set ${envName} or pass the matching --*-key-file option.`);
   }
   return value;

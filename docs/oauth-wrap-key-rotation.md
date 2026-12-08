@@ -75,8 +75,10 @@ a different, empty one.
    `MUNIN_API_KEY` fallback untrimmed (a single trailing newline in a key file is
    ignored). If the old key was a `MUNIN_OAUTH_CLIENT_SECRET_KEY` with surrounding
    whitespace, pass it trimmed, as the server trimmed it. The **new** key is trimmed,
-   matching how the server will read it. The dry run opens the database read-only
-   (no migrations, no journal or permission changes).
+   matching how the server will read it. The dry run opens the database read-only:
+   no migrations, no schema, data or permission changes. As with any SQLite reader
+   of a WAL database it may create or touch the `-wal`/`-shm` sidecar files, so run
+   it as the service user in the database's own directory.
 5. **Re-wrap** (one immediate transaction, idempotent, audit event
    `oauth_wrap_key_rewrap`):
    ```bash
