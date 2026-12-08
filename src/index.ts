@@ -1039,6 +1039,26 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
     res.status(405).json({ error: "Method not allowed" });
   });
 
+  // --- Terminal error handler ---
+  // Express's default handler logs the whole error object (Express >= 5.3),
+  // and body-parser errors carry the raw request body: on /token that is the
+  // client_secret and refresh_token. Log only allowlisted fields and answer
+  // with a generic, payload-free error.
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const e = (err && typeof err === "object" ? err : {}) as { status?: unknown; statusCode?: unknown; type?: unknown };
+    const raw = typeof e.status === "number" ? e.status : typeof e.statusCode === "number" ? e.statusCode : 500;
+    const status = raw >= 400 && raw < 600 ? raw : 500;
+    const type = typeof e.type === "string" && /^[a-z0-9._-]{1,64}$/i.test(e.type) ? e.type : undefined;
+    console.error(
+      `[http] request error status=${status}${type ? ` type=${type}` : ""} method=${req.method} path=${req.path}`,
+    );
+    res.status(status).json({ error: status >= 500 ? "server_error" : "invalid_request" });
+  });
+
   return { app, oauthProvider };
 }
 
