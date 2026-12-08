@@ -84,22 +84,48 @@ physical deletion has not happened yet. Expired rows are physically pruned at st
 and by periodic maintenance for both HTTP and stdio, so during normal runtime cleanup
 may lag logical expiry only until the next maintenance pass (at most the maintenance
 interval, currently 1 minute). Semantic/hybrid queries use an indexed-candidate
-contract. Semantic `total_matched` is exact over currently
+contract. Semantic `total_matched` is exact (unless `retrieval.candidates_truncated`) over currently
 retrievable candidates indexed with the active embedding model; entries without a
-compatible embedding are outside that candidate set. Hybrid totals are exact over the
+compatible embedding are outside that candidate set. Hybrid totals are exact (unless
+`retrieval.candidates_truncated`) over the
 union of lexical matches and those currently retrievable semantic candidates, so a
 missing embedding does not prevent an entry from matching lexically. These mode rules
 define the retrieval candidate set. Server policy may then inject canonical orientation
 entries and blocked/needs-attention statuses before final reranking; those injected rows
 become members of the frozen result set and count in final `total_matched`. Snapshot
-explanation metadata is frozen from the same scoring inputs as that final order. When
+explanation metadata is frozen with the snapshot: `heuristic_score` is the structural
+input to the ordering, while `freshness_score` is informational (age relative to now) and
+recency in the ordering comes from the relative `updated_at` rank among the candidates. When
 `include_expired` is false, expired state rows are excluded before the 500-candidate
-exact-pagination bound is checked; with `include_expired: true`, those expired matches
-still count toward the bound. `expired_filtered_count` counts unique candidate IDs across
+cap is applied; with `include_expired: true`, those expired matches
+still count toward the cap. A query never fails because it matches too many
+candidates: each retrieval leg (and the fused hybrid set and the final set) keeps its
+best 500 in retrieval order, and the response then carries
+`retrieval.candidates_truncated: true` and `retrieval.candidate_cap: 500` on every
+page of the snapshot (both fields are omitted when nothing was dropped). In that case
+`total_matched` is a lower bound over the frozen 500; narrow the query or filters for
+an exact total. Truncation is decided only from retrieval already restricted to the
+caller's readable namespaces. Structural reranking (tracked-status class, entry type,
+recency) reorders only the 50 best-relevance candidates; injected entries join that
+window, and results after it keep retrieval order. `expired_filtered_count` counts unique candidate IDs across
 the bounded retrieval probe (including overlapping hybrid legs), not an unbounded corpus
 count. Each returned page is also logged as its
 own retrieval event; continuation pages carry a continuation marker instead of
 retroactively marking the prior page as a query reformulation.
+
+Inside the rerank window ordering stays anchored to relevance: each candidate starts at its
+retrieval position and its ranking position is adjusted by a bounded amount. A structural
+class (tracked status, entry type) gives up to one position's worth of lift or of
+demotion, so a clearly better-matching entry of any class keeps its place; recency adds a lift
+of `search_recency_weight` x 5 positions' worth scaled by its relative `updated_at` rank among
+the candidates (about one at the default weight; 0 disables it). Entries are then ordered by
+the adjusted position, so an entry's final place also depends on how its neighbours were
+adjusted: at the default weight a log at the top can be passed by entries up to two places
+below it even though its own demotion is at most one. Entries whose
+structural score is at or below the demotion threshold (a plain tombstone, for example) sort
+after all others; a tombstone that also carries a strong structural boost can stay above it.
+Broad orientation and attention-triage queries keep the structural-first ordering, with
+newest-first among entries of equal structural score when `search_recency_weight` is above 0.
 
 `memory_history` has two paging directions. Cursorless calls are newest-first browsing
 pages: they return `older_cursor` / `has_older` for deeper history plus `sync_cursor`,
@@ -232,7 +258,8 @@ See [review-inbox.md](review-inbox.md) for lifecycle, retention, and security de
 ### Concurrent state writes
 
 The full-content `memory_write` path has three explicit write modes. Patch writes retain
-their existing optional `expected_updated_at` CAS contract.
+their existing optional `expected_updated_at` CAS contract. A successful patch returns
+its persisted `updated_at`, which callers can pass to the next CAS write.
 
 | Intent | Parameters | Result when the key already exists |
 |--------|------------|------------------------------------|
@@ -249,6 +276,21 @@ guard for an entry you have read, not an assertion that a key exists or is absen
 Soft expiry also does not make a key absent: a state row past `valid_until` remains directly
 addressable, so `create_if_absent: true` returns `already_exists` until that row is deleted.
 
+### Unexpected tool failures
+
+Unexpected backend failures return `ok:false`, `error:"internal_error"`, and
+fixed guidance instead of exception text. An optional opaque `error_reference`
+links the response to a content-free operator diagnostic. These diagnostics
+include a server-owned stage label, never request content or raw exception details.
+Deliberate validation, access, version-conflict, and delete-preview errors retain
+their existing contracts. Legacy history timestamp/cursor validation retains its
+existing `internal_error` shape and actionable validation message.
+
+A failure can occur after a write commits. Check current state or recover the
+existing replay receipt before retrying; an `internal_error` is not proof that
+nothing was written. Optional diagnostic or telemetry failures do not change the
+underlying tool result.
+
 ### Advisory intake quality
 
 Successful full `memory_write` and `memory_log` calls include an `intake` object and
@@ -261,7 +303,13 @@ memory operation still succeeds.
 Related-entry analysis is bounded to 100 current entries that the caller was already
 authorized to read at the connection's classification ceiling. Write-only callers still
 receive intrinsic checks such as sparse-content and namespace-depth warnings, but no
-related-entry identifiers, keys, counts, or scores. One versioned `entry_intake` row is
+related-entry identifiers, keys, counts, or scores. Read-authorized reports expose
+`metadata.candidate_count`, `metadata.candidate_cap` (100), and
+`metadata.candidates_truncated`; the count is the number of visible entries actually
+analyzed, and truncation means additional eligible visible entries were omitted. These
+fields never include hidden, expired, superseded, excluded, or internal code-health rows.
+Tag-vocabulary findings describe tags absent from the evaluated sample, and explicitly
+mark an incomplete sample when candidates were truncated. One versioned `entry_intake` row is
 stored per entry for later measurement; mutable state updates replace that entry's prior
 advisory row, and deletion cascades to it.
 

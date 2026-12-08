@@ -23,6 +23,7 @@ import {
   findPassedForwardDate,
   isTrackedNamespace,
   RELAXED_QUERY_STOPWORDS,
+  splitUnicodeTerms,
 } from "./retrieval-shared.js";
 import type {
   Entry,
@@ -84,11 +85,19 @@ export function buildRelaxedLexicalQuery(query: string): string | null {
   if (query.includes("\"")) return null;
   if (/\b(AND|OR|NOT|NEAR)\b|[:()*]/.test(query)) return null;
 
-  const terms = query
-    .toLowerCase()
-    .split(/[^a-z0-9_-]+/i)
-    .map((term) => term.trim())
-    .filter((term) => term.length >= 3 && !RELAXED_QUERY_STOPWORDS.has(term));
+  const isUsable = (term: string): boolean =>
+    term.length >= 3 && !RELAXED_QUERY_STOPWORDS.has(term);
+  const terms: string[] = [];
+  for (const term of splitUnicodeTerms(query)) {
+    if (isUsable(term)) terms.push(term);
+    // FTS5 unicode61 treats `-` and `_` as separators, so a quoted compound is
+    // a phrase; also offer the parts so a single part can match.
+    if (/[-_]/.test(term)) {
+      for (const part of term.split(/[-_]+/)) {
+        if (isUsable(part)) terms.push(part);
+      }
+    }
+  }
 
   const uniqueTerms = [...new Set(terms)];
   if (uniqueTerms.length < 2) return null;
@@ -105,6 +114,29 @@ export function buildRelaxedLexicalQuery(query: string): string | null {
  */
 export function shouldApplyDefaultQuerySuppression(params: QueryParams): boolean {
   return !params.namespace && !params.entry_type && (!params.tags || params.tags.length === 0);
+}
+
+/**
+ * Number of best-relevance candidates that structural class and recency may
+ * reorder. Retrieval hands over up to 500 candidates, but structural
+ * reranking (tracked-status boost, entry type, freshness) is not
+ * relevance-aware, so it only operates on the 50 best-relevance candidates, as
+ * it did before #306. Everything after the window keeps retrieval order.
+ */
+export const QUERY_RERANK_WINDOW = 50;
+
+/**
+ * Whether the default suppression drops an entry from the results: `demo`
+ * namespaces and completed-task namespaces, when default suppression applies.
+ * Shared by `rerankQueryResults` and the handler's post-window tail so the
+ * rule exists once.
+ */
+export function isSuppressedByDefaultQueryRules(
+  entry: Entry,
+  completedTasks: Set<string>,
+): boolean {
+  if (entry.namespace === "demo" || entry.namespace.startsWith("demo/")) return true;
+  return completedTasks.has(entry.namespace);
 }
 
 export function isBroadOrientationQuery(query: string, params: QueryParams): boolean {
@@ -502,6 +534,35 @@ export function injectAttentionQueryEntries(
 /** Heuristic at or below this marks deliberately demoted content (tombstones). */
 const DEMOTED_HEURISTIC_CEILING = -10;
 
+/**
+ * Relevance-anchored ordering (#335, #248). Outside orientation and triage
+ * queries each candidate starts at its incoming relevance index and its sort
+ * key is adjusted by a bounded amount (its final place also depends on how its
+ * neighbours were adjusted):
+ *   structural lift = clamp(heuristic / RANK_STRUCTURAL_DIVISOR,
+ *                           -RANK_STRUCTURAL_MAX_DEMOTION, +RANK_STRUCTURAL_MAX_LIFT)
+ *   recency lift    = search_recency_weight * RANK_RECENCY_MAX_LIFT * r
+ * where r in [0, 1] is the relative `updated_at` rank among the candidates.
+ */
+/**
+ * Heuristic points per position of structural lift. A tracked status (+26) is
+ * worth at most one position, so a clearly better-matching entry of any class
+ * keeps its place (MUNIN-335: relevance dominates on ordinary queries).
+ */
+export const RANK_STRUCTURAL_DIVISOR = 26;
+/** Most positions a structural class can move an entry up. */
+export const RANK_STRUCTURAL_MAX_LIFT = 1;
+/** Most positions a structural class can move an entry down. */
+export const RANK_STRUCTURAL_MAX_DEMOTION = 1;
+/** Positions the newest candidate gains at `search_recency_weight` 1. */
+export const RANK_RECENCY_MAX_LIFT = 5;
+/**
+ * Sort keys are rounded to this many units per position before comparison, so
+ * floating-point noise cannot reorder candidates and the comparator stays a
+ * strict total order.
+ */
+const RANK_KEY_SCALE = 1e6;
+
 /** Longest query, in searchable terms, still treated as an identifier lookup. */
 const ANCHOR_MAX_TERMS = 3;
 
@@ -513,7 +574,7 @@ const ANCHOR_MIN_TERM_LENGTH = 4;
  * naming a specific thing rather than describing a topic.
  */
 function anchorTerms(queryLower: string): string[] {
-  return (queryLower.match(/[a-z0-9][a-z0-9_-]*/g) ?? []).filter(
+  return (queryLower.match(/[\p{L}\p{N}][\p{L}\p{N}_-]*/gu) ?? []).filter(
     (term) => term.length >= ANCHOR_MIN_TERM_LENGTH || /\d/.test(term),
   );
 }
@@ -555,6 +616,7 @@ function applyExactAnchorFloor(
   bestRelevance: Entry | undefined,
   queryLower: string,
   params: QueryParams,
+  anchorPool: readonly Entry[] = [],
 ): Array<{ entry: Entry; heuristic: number }> {
   if (!bestRelevance || ranked.length < 2) return ranked;
   if (!queryLower.trim()) return ranked;
@@ -568,10 +630,19 @@ function applyExactAnchorFloor(
 
   // Unique anchor only: if more than one candidate carries every term, the
   // caller described a subject rather than naming one entry, and the existing
-  // structural/recency ordering is the right answer.
+  // structural/recency ordering is the right answer. The count also covers
+  // `anchorPool` (eligible candidates outside the reranked window), so an
+  // identifier that recurs deeper in the candidate set is not mistaken for a
+  // unique one.
   let matchCount = 0;
   for (const item of ranked) {
     if (entryContainsAllTerms(item.entry, terms)) {
+      matchCount += 1;
+      if (matchCount > 1) return ranked;
+    }
+  }
+  for (const entry of anchorPool) {
+    if (entryContainsAllTerms(entry, terms)) {
       matchCount += 1;
       if (matchCount > 1) return ranked;
     }
@@ -585,30 +656,16 @@ function applyExactAnchorFloor(
   return [promoted, ...ranked.slice(0, currentIndex), ...ranked.slice(currentIndex + 1)];
 }
 
-/**
- * Rerank query results by heuristic score + freshness, applying the
- * default suppression filter when appropriate.
- *
- * Exported for the benchmark runner's production_ranker mode.
- */
-export function rerankQueryResults(
-  results: Entry[],
-  params: QueryParams,
-  completedTasks: Set<string>,
-  trackedStatuses?: Map<string, TrackedStatusAssessment>,
-): Entry[] {
-  const query = params.query ?? "";
-  const queryLower = query.toLowerCase();
-  const searchRecencyWeight = params.search_recency_weight ?? DEFAULT_SEARCH_RECENCY_WEIGHT;
-  const suppressDefaults = shouldApplyDefaultQuerySuppression(params);
-  const filtered = results.filter((entry) => {
-    if (!suppressDefaults) return true;
-    if (entry.namespace === "demo" || entry.namespace.startsWith("demo/")) return false;
-    if (completedTasks.has(entry.namespace)) return false;
-    return true;
-  });
+type RankedItem = { entry: Entry; heuristic: number };
 
-  const scored = filtered
+/** Orientation/triage ordering: structural heuristic first, relevance last. */
+function rankStructuralFirst(
+  filtered: Entry[],
+  queryLower: string,
+  searchRecencyWeight: number,
+  trackedStatuses?: Map<string, TrackedStatusAssessment>,
+): RankedItem[] {
+  return filtered
     .map((entry, index) => ({
       entry,
       index,
@@ -632,11 +689,93 @@ export function rerankQueryResults(
       return a.index - b.index;
     })
     .map((item) => ({ entry: item.entry, heuristic: item.heuristic }));
+}
+
+/**
+ * Relevance-anchored ordering with bounded structural and recency lifts.
+ * Recency uses only the stored `updated_at` strings (never the clock), so the
+ * order is the same whenever it runs (#74).
+ */
+function rankRelevanceAnchored(
+  filtered: Entry[],
+  queryLower: string,
+  searchRecencyWeight: number,
+  trackedStatuses?: Map<string, TrackedStatusAssessment>,
+): RankedItem[] {
+  const distinct = [...new Set(filtered.map((entry) => entry.updated_at))].sort();
+  const recencyRank = new Map<string, number>();
+  distinct.forEach((timestamp, position) => {
+    recencyRank.set(timestamp, distinct.length > 1 ? position / (distinct.length - 1) : 0);
+  });
+
+  return filtered
+    .map((entry, index) => {
+      const heuristic = getQueryHeuristicScore(entry, queryLower, trackedStatuses);
+      const demoted = heuristic <= DEMOTED_HEURISTIC_CEILING;
+      const structuralLift = demoted
+        ? 0
+        : Math.max(
+            -RANK_STRUCTURAL_MAX_DEMOTION,
+            Math.min(RANK_STRUCTURAL_MAX_LIFT, heuristic / RANK_STRUCTURAL_DIVISOR),
+          );
+      const recencyLift = searchRecencyWeight * RANK_RECENCY_MAX_LIFT * (recencyRank.get(entry.updated_at) ?? 0);
+      const key = Math.round((index - structuralLift - recencyLift) * RANK_KEY_SCALE);
+      return { entry, index, heuristic, demoted, key };
+    })
+    .sort((a, b) => {
+      if (a.demoted !== b.demoted) return a.demoted ? 1 : -1;
+      if (!a.demoted && a.key !== b.key) return a.key - b.key;
+      return a.index - b.index;
+    })
+    .map((item) => ({ entry: item.entry, heuristic: item.heuristic }));
+}
+
+/**
+ * Rerank query results by heuristic score + freshness, applying the
+ * default suppression filter when appropriate.
+ *
+ * `options.anchorPool` lists additional eligible candidates that are not
+ * reranked (already access- and suppression-filtered by the caller); they only
+ * count toward the exact-anchor uniqueness check.
+ *
+ * Exported for the benchmark runner's production_ranker mode.
+ */
+export function rerankQueryResults(
+  results: Entry[],
+  params: QueryParams,
+  completedTasks: Set<string>,
+  trackedStatuses?: Map<string, TrackedStatusAssessment>,
+  options?: { anchorPool?: readonly Entry[] },
+): Entry[] {
+  const query = params.query ?? "";
+  const queryLower = query.toLowerCase();
+  const searchRecencyWeight = normalizeSearchRecencyWeight(params.search_recency_weight);
+  const suppressDefaults = shouldApplyDefaultQuerySuppression(params);
+  const filtered = results.filter((entry) => {
+    return !suppressDefaults || !isSuppressedByDefaultQueryRules(entry, completedTasks);
+  });
+
+  const structuralFirst = isBroadOrientationQuery(queryLower, params) || isAttentionTriageQuery(queryLower, params);
+  const scored = structuralFirst
+    ? rankStructuralFirst(filtered, queryLower, searchRecencyWeight, trackedStatuses)
+    : rankRelevanceAnchored(filtered, queryLower, searchRecencyWeight, trackedStatuses);
 
   // `filtered[0]` is the best-relevance candidate: the retrieval layer hands
-  // results over in fusion/lexical rank order, and the structural sort below
-  // preserves that order only as its final tie-break.
-  return applyExactAnchorFloor(scored, filtered[0], queryLower, params).map((item) => item.entry);
+  // results over in fusion/lexical rank order, and the ranking above
+  // keeps that order as its anchor (structural-first queries: final tie-break).
+  return applyExactAnchorFloor(scored, filtered[0], queryLower, params, options?.anchorPool).map((item) => item.entry);
+}
+
+/**
+ * Reranker-boundary guard for callers that bypass the MCP handler's validation
+ * (for example the benchmark runner). A missing or non-finite weight falls back
+ * to the default; a finite weight is clamped to [0, 1]. Unlike
+ * `resolveSearchRecencyWeight` it never reports an error, so NaN or Infinity
+ * cannot reach the sort keys and break the comparator's total order.
+ */
+export function normalizeSearchRecencyWeight(weight: number | undefined): number {
+  if (typeof weight !== "number" || !Number.isFinite(weight)) return DEFAULT_SEARCH_RECENCY_WEIGHT;
+  return Math.min(1, Math.max(0, weight));
 }
 
 export function resolveSearchRecencyWeight(params: QueryParams): { ok: true; value: number } | { ok: false; error: string } {
@@ -653,9 +792,7 @@ export function resolveSearchRecencyWeight(params: QueryParams): { ok: true; val
 }
 
 function findMatchedQueryTerm(entry: Entry, queryLower: string): string | undefined {
-  const queryTerms = queryLower
-    .split(/[^a-z0-9_-]+/i)
-    .map((term) => term.trim())
+  const queryTerms = splitUnicodeTerms(queryLower)
     .filter((term) => term.length >= 4 && !RELAXED_QUERY_STOPWORDS.has(term));
   const contentLower = entry.content.toLowerCase();
   const namespaceLower = entry.namespace.toLowerCase();

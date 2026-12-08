@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { existsSync, unlinkSync } from "node:fs";
 import type Database from "better-sqlite3";
 import { initDatabase, writeState, appendLog, getById } from "../src/db.js";
@@ -17,11 +17,19 @@ import {
   injectAttentionQueryEntries,
   resolveSearchRecencyWeight,
   getTrackedStatusAssessments,
+  isSuppressedByDefaultQueryRules,
+  QUERY_RERANK_WINDOW,
+  RANK_STRUCTURAL_DIVISOR,
+  RANK_STRUCTURAL_MAX_LIFT,
+  RANK_STRUCTURAL_MAX_DEMOTION,
+  RANK_RECENCY_MAX_LIFT,
 } from "../src/internal/reranker.js";
 import type { Entry, TrackedStatusRow } from "../src/types.js";
 import type { QueryResult } from "../src/types.js";
+import { createTestStorage } from "./helpers/test-storage.js";
 
-const TEST_DB_PATH = "/tmp/munin-memory-reranker-test.db";
+const TEST_STORAGE = createTestStorage("reranker");
+const TEST_DB_PATH = TEST_STORAGE.path;
 
 function cleanup() {
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -41,6 +49,8 @@ afterEach(() => {
   db.close();
   cleanup();
 });
+
+afterAll(TEST_STORAGE.cleanup);
 
 /**
  * Regression guard for #74: the recency tie-break must order heuristic-tied
@@ -68,7 +78,10 @@ describe("rerankQueryResults recency tie-break (#74)", () => {
     return [getById(db, olderId)!, getById(db, newerId)!];
   }
 
-  const params = { query: "decision", search_recency_weight: 0.2 } as Parameters<typeof rerankQueryResults>[1];
+  // At the default weight (0.2) recency lifts the newer entry by exactly one
+  // position, which only ties with its neighbour, so input order decides. Strict
+  // promotion is asserted at weight 1 (five positions).
+  const params = { query: "decision", search_recency_weight: 1 } as Parameters<typeof rerankQueryResults>[1];
 
   it("orders the newer entry first even when both timestamps are in the future (freshness would clamp to 1.0)", () => {
     const future = Date.now() + 60_000;
@@ -204,6 +217,83 @@ describe("buildRelaxedLexicalQuery", () => {
     expect(result).not.toBeNull();
     expect(result).not.toContain('"it"');
     expect(result).toContain('"active"');
+  });
+
+  it("keeps non-ASCII words whole and drops Swedish stopwords (#334)", () => {
+    expect(buildRelaxedLexicalQuery("återställning säkerhetskopia Björkro")).toBe(
+      '"återställning" OR "säkerhetskopia" OR "björkro"',
+    );
+    expect(buildRelaxedLexicalQuery("Vilket är det senaste gällande beslutet för Månvik om sökfilter")).toBe(
+      '"senaste" OR "gällande" OR "beslutet" OR "månvik" OR "sökfilter"',
+    );
+    expect(buildRelaxedLexicalQuery("varför valde vi köbaserad körning")).toBe(
+      '"valde" OR "köbaserad" OR "körning"',
+    );
+  });
+
+  it("adds the parts of hyphenated and underscored compounds (#334)", () => {
+    expect(buildRelaxedLexicalQuery("Jev-integration i Munin")).toBe(
+      '"jev-integration" OR "jev" OR "integration" OR "munin"',
+    );
+    expect(buildRelaxedLexicalQuery("foo_bar-baz qux")).toBe(
+      '"foo_bar-baz" OR "foo" OR "bar" OR "baz" OR "qux"',
+    );
+  });
+
+  it("returns null when fewer than two terms remain, including stopword-only queries", () => {
+    expect(buildRelaxedLexicalQuery("vad är det för något")).toBeNull();
+    expect(buildRelaxedLexicalQuery("och att det som för med")).toBeNull();
+    expect(buildRelaxedLexicalQuery("Björkro och")).toBeNull();
+  });
+
+  it("never emits characters that could break out of the quoted terms", () => {
+    const result = buildRelaxedLexicalQuery("alpha\u0000beta\u0007 gamma\n\tdelta !@#$%^&+=[]{}<>|\\/?~`' 🚀rocket 😀 smile\u200bword");
+    expect(result).not.toBeNull();
+    // Every term is a quoted run of letters/digits/_/- and nothing else.
+    expect(result).toMatch(/^"[\p{L}\p{N}_-]+"( OR "[\p{L}\p{N}_-]+")*$/u);
+    expect(result).toContain('"alpha"');
+    expect(result).toContain('"beta"');
+    expect(result).toContain('"rocket"');
+    expect(result).toContain('"smile"');
+  });
+
+  it("leaves plain English queries unchanged", () => {
+    expect(buildRelaxedLexicalQuery("What is the SQLite deployment target")).toBe(
+      '"sqlite" OR "deployment" OR "target"',
+    );
+  });
+});
+
+describe("Unicode query terms for explain and anchors (#334)", () => {
+  it("explain reasons treat a Swedish identifier as one term", () => {
+    appendLog(db, "testing/sv-explain", "Beslut om sökfilter i Björkro", []);
+    const entry = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/sv-explain'").get() as { id: string }).id)!;
+    const match: NonNullable<QueryResult["match"]> = {
+      heuristic_score: 0, freshness_score: 0.5, reasons: [],
+    };
+    // Old ASCII split produced "rkro" (a substring) instead of the whole word.
+    const reasons = getQueryExplainReasons(entry, "björkro", undefined, match);
+    expect(reasons).toContain("matched term: björkro");
+    expect(reasons).not.toContain("matched term: rkro");
+  });
+
+  it("exact-anchor floor treats a Swedish identifier as one anchor term", () => {
+    appendLog(db, "testing/sv-anchor", "Milestone: kodnamnet är björkro-14.", []);
+    appendLog(db, "testing/sv-decoy", "Note about the rkro-14 unit.", []);
+    const get = (ns: string) => getById(db, (db.prepare("SELECT id FROM entries WHERE namespace=?").get(ns) as { id: string }).id)!;
+    const anchor = get("testing/sv-anchor");
+    const decoy = get("testing/sv-decoy");
+    const noise: Entry[] = [];
+    for (let i = 0; i < 6; i++) {
+      writeState(db, `projects/svnoise-${i}`, "status", `## Phase\nActive work ${i}`, ["active"]);
+      noise.push(get(`projects/svnoise-${i}`));
+    }
+    const order = rerankQueryResults(
+      [anchor, decoy, ...noise],
+      { query: "björkro" } as Parameters<typeof rerankQueryResults>[1],
+      new Set(),
+    );
+    expect(order[0]!.id).toBe(anchor.id);
   });
 });
 
@@ -1004,9 +1094,15 @@ describe("rerankQueryResults exact-anchor floor (#252)", () => {
     expect(order[0]!.id).toBe(anchor.id);
   });
 
-  it("leaves ordinary topical queries to the structural heuristic", () => {
-    // Several entries carry the term, so nothing is uniquely named and the
-    // existing tracked-status/recency ordering must still win.
+  it("leaves ordinary topical queries to relevance, letting a tracked status move only one place", () => {
+    // Several entries carry the term, so nothing is uniquely named. Relevance (input
+    // index) dominates; the tracked-status lift is at most one place. Recency is off
+    // so the keys are exact.
+    //   a (log, index 0):   key 0 + 3/26 ~ 0.1154
+    //   noise-0 (tracked, index 1): key 1 - 1 = 0 -> one place ahead of a
+    //   b (log, index 2):   key 2 + 3/26 ~ 2.1154
+    //   noise-1 (tracked, index 3): key 3 - 1 = 2 -> ahead of b, behind a
+    //   noise-2 (tracked, index 4): key 4 - 1 = 3 -> behind b
     appendLog(db, "testing/topic-a", "Notes about deployment planning.", []);
     appendLog(db, "testing/topic-b", "More deployment planning notes.", []);
     const a = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/topic-a'").get() as { id: string }).id)!;
@@ -1014,11 +1110,303 @@ describe("rerankQueryResults exact-anchor floor (#252)", () => {
     const noise = noiseEntries(3);
 
     const order = rerankQueryResults(
-      [a, b, ...noise],
-      { query: "deployment planning" } as Parameters<typeof rerankQueryResults>[1],
+      [a, noise[0]!, b, noise[1]!, noise[2]!],
+      { query: "deployment planning", search_recency_weight: 0 } as Parameters<typeof rerankQueryResults>[1],
       new Set(),
     );
-    // A tracked status still outranks a bare log on a topical query.
-    expect(order[0]!.key).toBe("status");
+    expect(order.map((e) => e.namespace)).toEqual([
+      "projects/noise-0",
+      "testing/topic-a",
+      "projects/noise-1",
+      "testing/topic-b",
+      "projects/noise-2",
+    ]);
+  });
+});
+
+describe("rerankQueryResults exact-anchor pool (candidates outside the reranked list)", () => {
+  function anchorSetup() {
+    appendLog(db, "testing/pool-anchor", "Milestone: the canary token is zarquon-flimflam-42.", []);
+    const anchor = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/pool-anchor'").get() as { id: string }).id)!;
+    const noise: Entry[] = [];
+    for (let i = 0; i < 4; i++) {
+      writeState(db, `projects/pool-noise-${i}`, "status", `## Phase\nActive work ${i}`, ["active"]);
+      noise.push(getById(db, (db.prepare("SELECT id FROM entries WHERE namespace=?").get(`projects/pool-noise-${i}`) as { id: string }).id)!);
+    }
+    return { anchor, noise };
+  }
+  const params = { query: "zarquon-flimflam-42" } as Parameters<typeof rerankQueryResults>[1];
+
+  it("does not promote the best entry when a pooled candidate carries every anchor term", () => {
+    const { anchor, noise } = anchorSetup();
+    appendLog(db, "testing/pool-second", "Another note mentioning zarquon-flimflam-42 as well.", []);
+    const second = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/pool-second'").get() as { id: string }).id)!;
+
+    const order = rerankQueryResults([anchor, ...noise], params, new Set(), undefined, { anchorPool: [second] });
+    expect(order[0]!.id).not.toBe(anchor.id);
+    expect(order).toHaveLength(5);
+  });
+
+  it("still promotes the best entry when the pool holds no other anchor match", () => {
+    const { anchor, noise } = anchorSetup();
+    const order = rerankQueryResults([anchor, ...noise], params, new Set(), undefined, { anchorPool: [noise[0]!] });
+    expect(order[0]!.id).toBe(anchor.id);
+  });
+});
+
+describe("rerankQueryResults relevance-anchored ordering (#335, #248)", () => {
+  type Params = Parameters<typeof rerankQueryResults>[1];
+  const BASE = Date.parse("2024-01-01T00:00:00.000Z");
+
+  let seq = 0;
+  function synth(
+    label: string,
+    kind: "log" | "state" | "tracked" | "tombstone" | "reference-index",
+    updatedAt = new Date(BASE).toISOString(),
+  ): Entry {
+    seq += 1;
+    const base = {
+      id: `anchored-${seq}-${label}`,
+      tags: "[]",
+      agent_id: "default",
+      owner_principal_id: null,
+      created_at: updatedAt,
+      updated_at: updatedAt,
+      valid_until: null,
+      classification: "internal",
+      embedding_status: "pending",
+      embedding_model: null,
+    };
+    switch (kind) {
+      // heuristic -3 (log)
+      case "log":
+        return { ...base, namespace: `notes/${label}`, key: null, entry_type: "log", content: `log ${label}` } as Entry;
+      // heuristic 6 (state)
+      case "state":
+        return { ...base, namespace: `notes/${label}`, key: "item", entry_type: "state", content: `state ${label}` } as Entry;
+      // heuristic 6 + 20 = 26 (tracked status), lift 26/26 = 1 (the cap)
+      case "tracked":
+        return { ...base, namespace: `projects/${label}`, key: "status", entry_type: "state", content: `tracked ${label}` } as Entry;
+      // heuristic 6 - 30 = -24 (demoted)
+      case "tombstone":
+        return { ...base, namespace: `notes/${label}`, key: "item", entry_type: "state", content: `TOMBSTONE ${label}` } as Entry;
+      // heuristic 6 + 10 = 16, lift 16/26 ~ 0.6154
+      case "reference-index":
+        return { ...base, namespace: "meta", key: "reference-index", entry_type: "state", content: `index ${label}` } as Entry;
+    }
+  }
+
+  const q = (extra: Record<string, unknown> = {}) => ({ query: "quokka", ...extra }) as Params;
+  const labels = (entries: Entry[]) => entries.map((e) => e.namespace.split("/").pop() ?? e.namespace);
+  const rank = (entries: Entry[], params: Params) => rerankQueryResults(entries, params, new Set());
+
+  it("lifts a tracked status at most one place and not to the top from far away", () => {
+    // Logs L0..L6 have key i + 3/26 ~ i + 0.1154 (log lift -3/26). Tracked status
+    // lift = min(1, 26/26 = 1) = 1, so a tracked status at index t has key t - 1.
+    const mk = (trackedAt: number) => {
+      const entries: Entry[] = [];
+      for (let i = 0; i < 8; i++) entries.push(i === trackedAt ? synth("T", "tracked") : synth(`L${i}`, "log"));
+      return entries;
+    };
+    // t = 7: key 6 -> after L5 (5.1154), before L6 (6.1154): position 6, one place up.
+    expect(labels(rank(mk(7), q({ search_recency_weight: 0 })))).toEqual(["L0", "L1", "L2", "L3", "L4", "L5", "T", "L6"]);
+    // t = 3: key 2 -> after L1 (1.1154), before L2 (2.1154): position 2.
+    expect(labels(rank(mk(3), q({ search_recency_weight: 0 }))).indexOf("T")).toBe(2);
+    // t = 5: key 4 -> after L3 (3.1154), before L4 (4.1154): position 4.
+    expect(labels(rank(mk(5), q({ search_recency_weight: 0 }))).indexOf("T")).toBe(4);
+  });
+
+  it("does not let a state entry overtake a log directly above it, but lets a tracked status do so", () => {
+    // log key = i + 3/26 ~ i + 0.1154; state key = i - 6/26 ~ i - 0.2308;
+    // tracked key = i - 1 (lift 1).
+    // [log, state]: state 1 - 0.2308 = 0.769 > log 0.1154 -> log stays first.
+    const aboveState = rank([synth("log", "log"), synth("state", "state")], q({ search_recency_weight: 0 }));
+    expect(labels(aboveState)).toEqual(["log", "state"]);
+    // [log, tracked]: tracked 1 - 1 = 0 < log 0.1154 -> tracked overtakes the log.
+    const aboveTracked = rank([synth("log", "log"), synth("T", "tracked")], q({ search_recency_weight: 0 }));
+    expect(labels(aboveTracked)).toEqual(["T", "log"]);
+    // [log, filler-log, tracked]: tracked 2 - 1 = 1 > log 0.1154 -> log stays first;
+    // log2 key 1.1154 sorts after the tracked status (key 1).
+    const two = rank([synth("log", "log"), synth("log2", "log"), synth("T", "tracked")], q({ search_recency_weight: 0 }));
+    expect(labels(two)).toEqual(["log", "T", "log2"]);
+  });
+
+  it("bounds the recency lift by the weight", () => {
+    // Ten same-class state entries (structural lift 6/26 ~ 0.2308 each). The newest
+    // sits at index 9 with r = 1; all others share the oldest timestamp (r = 0).
+    const old = new Date(BASE).toISOString();
+    const fresh = new Date(BASE + 86_400_000).toISOString();
+    const mk = () => Array.from({ length: 10 }, (_, i) => synth(`S${i}`, "state", i === 9 ? fresh : old));
+    const incoming = labels(mk());
+
+    // weight 0: order equals incoming.
+    expect(labels(rank(mk(), q({ search_recency_weight: 0 })))).toEqual(incoming);
+    // default 0.2: recency lift 0.2 * 5 * 1 = 1; newest key 9 - 6/26 - 1 = 8 - 6/26 ties
+    // S8 (8 - 6/26, r = 0) -> S8 wins on index, so the newest stays at position 9.
+    const byDefault = labels(rank(mk(), q()));
+    expect(byDefault.indexOf("S9")).toBe(9);
+    expect(byDefault[0]).toBe("S0");
+    // weight 1: recency lift 5; newest key 9 - 6/26 - 5 = 4 - 6/26 ties S4 -> it lands
+    // directly after S4 at position 5 (five places up, less the tie with S4). S0 stays first.
+    const full = labels(rank(mk(), q({ search_recency_weight: 1 })));
+    expect(full.indexOf("S9")).toBe(5);
+    expect(full[0]).toBe("S0");
+  });
+
+  it("pins the documented displacement: a log is pushed down one place by a tracked status and no further", () => {
+    // Weight 0, equal timestamps. Log at index 0: heuristic -3, lift -3/26, key 0 + 3/26 ~ 0.1154.
+    // Tracked statuses at indexes 1..5: lift 1 each (26 / 26 = 1, capped), keys
+    // 1 - 1 = 0, 2 - 1 = 1, 3 - 1 = 2, 4 - 1 = 3, 5 - 1 = 4. Only T1 (key 0) sorts before the
+    // log; T2..T5 sort after it, so the log ends at index 1.
+    const entries = [synth("log", "log"), ...["T1", "T2", "T3", "T4", "T5"].map((l) => synth(l, "tracked"))];
+    const order = labels(rank(entries, q({ search_recency_weight: 0 })));
+    expect(order).toEqual(["T1", "log", "T2", "T3", "T4", "T5"]);
+    expect(order.indexOf("log")).toBe(1);
+  });
+
+  it("normalises an invalid search_recency_weight at the reranker boundary", () => {
+    const mk = () => [
+      synth("A", "state", new Date(BASE + 3 * 86_400_000).toISOString()),
+      synth("B", "log", new Date(BASE + 9 * 86_400_000).toISOString()),
+      synth("C", "state", new Date(BASE).toISOString()),
+      synth("D", "log", new Date(BASE + 5 * 86_400_000).toISOString()),
+      synth("E", "tracked", new Date(BASE + 1 * 86_400_000).toISOString()),
+      synth("F", "state", new Date(BASE + 7 * 86_400_000).toISOString()),
+      synth("G", "log", new Date(BASE + 2 * 86_400_000).toISOString()),
+    ];
+    const cases: Array<[number, number]> = [
+      [Number.NaN, 0.2],
+      [Number.POSITIVE_INFINITY, 0.2],
+      [Number.NEGATIVE_INFINITY, 0.2],
+      [2, 1],
+      [-1, 0],
+    ];
+    for (const [bad, normalised] of cases) {
+      const input = mk();
+      const first = labels(rank(input, q({ search_recency_weight: bad })));
+      const second = labels(rank(input, q({ search_recency_weight: bad })));
+      expect([...first].sort()).toEqual(labels(input).sort());
+      expect(second).toEqual(first);
+      expect(first).toEqual(labels(rank(input, q({ search_recency_weight: normalised }))));
+    }
+  });
+
+  it("sorts a demoted entry after every non-demoted candidate", () => {
+    // Heuristic 6 - 30 = -24 <= -10: no lift, sorted last whatever its index.
+    const order = rank([synth("T", "tombstone"), synth("A", "state"), synth("B", "log")], q({ search_recency_weight: 0 }));
+    expect(labels(order)).toEqual(["A", "B", "T"]);
+    const order2 = rank([synth("T1", "tombstone"), synth("T2", "tombstone"), synth("A", "log")], q());
+    expect(labels(order2)).toEqual(["A", "T1", "T2"]);
+  });
+
+  it("keeps structural-first ordering for orientation and triage queries", () => {
+    const mk = () => {
+      const entries: Entry[] = [];
+      for (let i = 0; i < 7; i++) entries.push(synth(`L${i}`, "log"));
+      entries.push(synth("T", "tracked"));
+      return entries;
+    };
+    for (const query of ["orient me on the situation", "what needs attention"]) {
+      expect(labels(rank(mk(), { query, search_recency_weight: 0 } as Params))[0]).toBe("T");
+    }
+  });
+
+  it("is independent of the clock", () => {
+    const old = new Date(BASE).toISOString();
+    const fresh = new Date(BASE + 86_400_000).toISOString();
+    const mk = () => [
+      synth("A", "log", old),
+      synth("B", "state", fresh),
+      synth("C", "state", old),
+      synth("D", "tracked", fresh),
+      synth("E", "log", old),
+    ];
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(BASE + 1000));
+      const early = labels(rank(mk(), q()));
+      vi.setSystemTime(new Date(BASE + 400 * 86_400_000));
+      const late = labels(rank(mk(), q()));
+      expect(late).toEqual(early);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still lets options.anchorPool suppress the exact-anchor promotion", () => {
+    const anchor = { ...synth("anchor", "log"), content: "the canary token is zarquon-flimflam-42" } as Entry;
+    const noise = [1, 2, 3, 4].map((n) => synth(`N${n}`, "tracked"));
+    const pooled = { ...synth("pooled", "log"), content: "also zarquon-flimflam-42" } as Entry;
+    const params = { query: "zarquon-flimflam-42", search_recency_weight: 0 } as Params;
+    // Without a pool the unique anchor is promoted to first.
+    expect(rerankQueryResults([anchor, ...noise], params, new Set())[0]!.id).toBe(anchor.id);
+    // anchor (log, index 0) key 0 + 3/26 ~ 0.1154; tracked N1 (index 1) key 1 - 1 = 0 -> N1 first
+    // when the pool blocks promotion.
+    const withPool = rerankQueryResults([anchor, ...noise], params, new Set(), undefined, { anchorPool: [pooled] });
+    expect(withPool[0]!.id).not.toBe(anchor.id);
+    expect(withPool[0]!.id).toBe(noise[0]!.id);
+  });
+
+  it("treats mathematically equal keys as tied on incoming index despite floating-point noise", () => {
+    // Divisor 26 gives no integer-separated structural pair (16/26, 6/26, 3/26 and 1 are
+    // not whole-number apart), so the tie is built from the recency lift instead.
+    // Default weight 0.2: the newest entry A (index 1, r = 1) gets recency lift 0.2 * 5 * 1 = 1
+    // exactly; the oldest B (index 0, r = 0) gets none. Both are state entries (lift 6/26).
+    // Keys: A = (1 - 6/26) - 1, B = 0 - 6/26. Mathematically both are -6/26, but in doubles
+    // (1 - 6/26) - 1 = -0.23076923076923084 < -0.23076923076923078, so a raw comparison would
+    // put A first. Tied on key -> index order: B, A.
+    const old = new Date(BASE).toISOString();
+    const fresh = new Date(BASE + 86_400_000).toISOString();
+    expect((1 - 6 / 26) - 1).toBeLessThan(0 - 6 / 26);
+    const order = rank([synth("B", "state", old), synth("A", "state", fresh)], q());
+    expect(labels(order)).toEqual(["B", "A"]);
+  });
+
+  it("lets the default recency weight reorder a fresh state above an old log, and weight 0 does not", () => {
+    // Old log (index 0): key 0 + 3/26 ~ 0.1154. Fresh state (index 1, r = 1): structural
+    // lift 6/26. Default weight 0.2 gives recency lift 0.2 * 5 * 1 = 1, so the key is
+    // 1 - 6/26 - 1 ~ -0.2308 and the state wins. At weight 0 the key is 1 - 6/26 ~ 0.769
+    // and the log stays first.
+    const old = new Date(BASE).toISOString();
+    const fresh = new Date(BASE + 86_400_000).toISOString();
+    const mk = () => [synth("oldlog", "log", old), synth("freshstate", "state", fresh)];
+    expect(labels(rank(mk(), q()))).toEqual(["freshstate", "oldlog"]);
+    expect(labels(rank(mk(), q({ search_recency_weight: 0 })))).toEqual(["oldlog", "freshstate"]);
+  });
+
+  it("clamps the structural lift of a tracked status above the +26 cap", () => {
+    // Query "work" gives a tracked status heuristic 6 + 20 + 4 = 30, i.e. 30/26 ~ 1.1538 before
+    // clamping. The cap holds it at 1, so with weight 0.03 (recency lift 0.15 for the fresh
+    // tracked status at index 1) its key is 1 - 1 - 0.15 = -0.15, which is after the old state
+    // at index 0 (key -6/26 ~ -0.2308). Without the clamp its key would be ~ -0.3038 and it
+    // would wrongly sort first.
+    const old = new Date(BASE).toISOString();
+    const fresh = new Date(BASE + 86_400_000).toISOString();
+    const order = rank(
+      [synth("oldstate", "state", old), synth("freshtracked", "tracked", fresh)],
+      { query: "work", search_recency_weight: 0.03 } as Params,
+    );
+    expect(labels(order)).toEqual(["oldstate", "freshtracked"]);
+  });
+
+  it("exports the documented constants", () => {
+    expect([RANK_STRUCTURAL_DIVISOR, RANK_STRUCTURAL_MAX_LIFT, RANK_STRUCTURAL_MAX_DEMOTION, RANK_RECENCY_MAX_LIFT]).toEqual([26, 1, 1, 5]);
+  });
+});
+
+describe("default suppression helper and rerank window", () => {
+  const entryIn = (namespace: string) => ({ namespace }) as Entry;
+
+  it("exposes a 50-candidate rerank window", () => {
+    expect(QUERY_RERANK_WINDOW).toBe(50);
+  });
+
+  it("suppresses demo and completed-task namespaces only", () => {
+    const completed = new Set(["projects/done"]);
+    expect(isSuppressedByDefaultQueryRules(entryIn("demo"), completed)).toBe(true);
+    expect(isSuppressedByDefaultQueryRules(entryIn("demo/x"), completed)).toBe(true);
+    expect(isSuppressedByDefaultQueryRules(entryIn("projects/done"), completed)).toBe(true);
+    expect(isSuppressedByDefaultQueryRules(entryIn("demonstration"), completed)).toBe(false);
+    expect(isSuppressedByDefaultQueryRules(entryIn("projects/live"), completed)).toBe(false);
   });
 });

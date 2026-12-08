@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generateDecisionFixture } from "../benchmark/continuous/generator.js";
+import { compareMetrics } from "../benchmark/continuous/policy.js";
 import {
   assertEvidenceRemoved,
   assertGoldRow,
@@ -129,7 +130,9 @@ describe("continuous decision retrieval evaluation", () => {
     const baseline = JSON.parse(readFileSync(new URL("../benchmark/continuous/baseline.json", import.meta.url), "utf8")) as {
       metrics: Record<string, number>;
     };
-    expect(report.metrics).toEqual(baseline.metrics);
+    // An improvement over the committed baseline is accepted (the CLI accepts it
+    // too); only a regression fails. Determinism is covered by the next test.
+    expect(compareMetrics(report.metrics, baseline.metrics).regressions).toEqual([]);
     expect(report.controls.scorer_oracle).toMatchObject({ passed: true, question_count: 24 });
     expect(report.controls.scorer_oracle.scores.recallAt1).toBe(1);
     expect(report.controls.scorer_oracle.scores.recallAt5).toBe(1);
@@ -147,6 +150,12 @@ describe("continuous decision retrieval evaluation", () => {
     expect(serialized).not.toContain("snapshot_path");
     expect(serialized).not.toContain("result_ids");
   }, 120_000);
+  it("treats an improved result as passing and a lower one as a regression", () => {
+    const base = { recallAt1: 0, recallAt5: 0.5 };
+    expect(compareMetrics({ recallAt1: 1 / 24, recallAt5: 0.5 }, base)).toMatchObject({ status: "improved", regressions: [] });
+    expect(compareMetrics({ recallAt1: 0, recallAt5: 0.4 }, base).status).toBe("regressed");
+  });
+
   it("returns deep-equal reports on consecutive runs", async () => {
     const first = await runContinuousEval();
     const second = await runContinuousEval();

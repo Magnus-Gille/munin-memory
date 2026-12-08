@@ -36,6 +36,9 @@ export interface Entry {
   classification: ClassificationLevel;
   embedding_status: EmbeddingStatus;
   embedding_model: string | null;
+  embedding_identity?: string | null;
+  embedding_claimed_at?: string | null;
+  embedding_claim_token?: string | null;
 }
 
 // Parsed entry with tags as array
@@ -46,6 +49,7 @@ export interface ParsedEntry extends Omit<Entry, "tags"> {
 // Tool parameter types
 
 export interface WriteParams {
+  idempotency_key?: string;
   namespace: string;
   key: string;
   content?: string;
@@ -60,6 +64,7 @@ export interface WriteParams {
 }
 
 export interface StatusUpdateParams {
+  idempotency_key?: string;
   namespace: string;
   phase?: string;
   current_work?: string;
@@ -78,10 +83,12 @@ export interface ReadParams {
   namespace: string;
   key: string;
   as_of?: string;
+  max_chars?: unknown;
 }
 
 export interface ReadBatchParams {
   reads: Array<{ namespace: string; key: string }>;
+  max_chars?: unknown;
 }
 
 export interface GetParams {
@@ -177,6 +184,7 @@ export interface HandoffParams {
 }
 
 export interface LogParams {
+  idempotency_key?: string;
   namespace: string;
   content: string;
   tags?: string[];
@@ -382,6 +390,8 @@ export interface QueryResult {
   key?: string | null;
   entry_type?: EntryType;
   content_preview?: string;
+  /** Set when the preview is a match-near window (MUNIN-447): UTF-16 offset of its start. */
+  content_preview_offset?: number;
   tags?: string[];
   created_at?: string;
   updated_at?: string;
@@ -900,6 +910,12 @@ export interface RedundancyInfo {
 export interface IntakeMetadata {
   intake_score: number;
   intake_mode: IntakeMode;
+  /** Number of authorized visible entries actually analyzed, when readable. */
+  candidate_count?: number;
+  /** Maximum number of entries analyzed for related-entry checks. */
+  candidate_cap?: number;
+  /** True when more eligible visible entries existed than the analyzed sample. */
+  candidates_truncated?: boolean;
   related_keys: RelatedKeyRef[];
   redundancy_flag: RedundancyInfo | null;
   intake_timestamp: string;

@@ -1,3 +1,4 @@
+import { PublicValidationError } from "./internal/public-errors.js";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { randomUUID, createHash, type Hash } from "node:crypto";
@@ -19,6 +20,7 @@ import type {
 import {
   DEFAULT_TRACKED_PATTERNS,
   trackedPatternsToSqlLike,
+  compareHybridResults,
 } from "./internal/retrieval-shared.js";
 import {
   type BareNamespaceMode,
@@ -32,7 +34,7 @@ import { hasQueryProbeLimit, withQueryProbeLimit } from "./internal/query-probe.
 import { CANONICAL_TRACKED_NEXT_STEP_FINGERPRINT_PREFIX } from "./commitment-status.js";
 import { runMigrations } from "./migrations.js";
 import { resolveKnob } from "./profiles.js";
-import { scanForSecrets, validateWriteNamespace } from "./security.js";
+import { redactSecrets, scanForSecrets, validateWriteNamespace } from "./security.js";
 import {
   CLASSIFICATION_LEVELS,
   compareClassificationLevels,
@@ -232,7 +234,15 @@ export function rebuildFTS(db: Database.Database): void {
            namespace,
            key,
            tags
-         FROM entries`,
+         FROM entries
+        WHERE json_valid(entries.tags)
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(entries.tags)
+             WHERE type = 'text' AND value = 'code-health:evidence-v1'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id
+          )`,
     ).run();
   })();
 }
@@ -296,6 +306,13 @@ export type SupersedeEntryResult =
 export interface ClassificationWriteOptions {
   classification?: ClassificationLevel;
   classificationOverride?: boolean;
+}
+
+export interface ManagedLogOptions {
+  /** Fixed, content-free audit detail for bounded managed evidence. */
+  auditDetail?: string;
+  /** Keep managed evidence out of the embedding queue. */
+  skipEmbeddings?: boolean;
 }
 
 export interface WriteStateOptions extends ClassificationWriteOptions {
@@ -434,11 +451,11 @@ export function writeState(
 ): WriteStateResult {
   const namespaceCheck = validateWriteNamespace(namespace);
   if (!namespaceCheck.valid) {
-    throw new Error(namespaceCheck.error);
+    throw new PublicValidationError(namespaceCheck.error ?? "Invalid namespace.");
   }
 
   if (writeOptions?.createIfAbsent === true && expectedUpdatedAt !== undefined) {
-    throw new Error("createIfAbsent and expectedUpdatedAt are mutually exclusive write preconditions");
+    throw new PublicValidationError("createIfAbsent and expectedUpdatedAt are mutually exclusive write preconditions");
   }
 
   const txn = db.transaction(() => {
@@ -492,7 +509,7 @@ export function writeState(
       const mutationTime = nextStateMutationTimestamp(existing, now);
       db.prepare(
         `UPDATE entries SET content = ?, tags = ?, updated_at = ?, valid_from = ?, valid_until = ?, classification = ?, agent_id = ?,
-         embedding_status = 'pending', embedding_model = NULL
+         embedding_status = 'pending', embedding_model = NULL, embedding_identity = NULL
          WHERE namespace = ? AND key = ? AND entry_type = 'state' AND is_current = 1`,
       ).run(
         content,
@@ -570,7 +587,7 @@ export interface PatchParams {
 }
 
 export type PatchStateResult =
-  | { status: "patched"; id: string }
+  | { status: "patched"; id: string; updated_at: string }
   | { status: "not_found" }
   | { status: "conflict"; message: string; current_updated_at: string }
   | { status: "secret_detected"; error: string };
@@ -586,7 +603,7 @@ export function patchState(
 ): PatchStateResult {
   const namespaceCheck = validateWriteNamespace(namespace);
   if (!namespaceCheck.valid) {
-    throw new Error(namespaceCheck.error);
+    throw new PublicValidationError(namespaceCheck.error ?? "Invalid namespace.");
   }
 
   const txn = db.transaction((): PatchStateResult => {
@@ -663,7 +680,7 @@ export function patchState(
     const mutationTime = nextStateMutationTimestamp(existing, now);
     db.prepare(
       `UPDATE entries SET content = ?, tags = ?, updated_at = ?, valid_from = ?, classification = ?, agent_id = ?,
-       embedding_status = 'pending', embedding_model = NULL
+       embedding_status = 'pending', embedding_model = NULL, embedding_identity = NULL
        WHERE namespace = ? AND key = ? AND entry_type = 'state' AND is_current = 1`,
     ).run(
       content,
@@ -685,7 +702,7 @@ export function patchState(
     const patchDetail = patchOps.length > 0 ? patchOps.join(", ") : "no-op";
     insertAuditRow(db, now, agentId, "patch", namespace, key, patchDetail, existing.id);
 
-    return { status: "patched" as const, id: existing.id };
+    return { status: "patched" as const, id: existing.id, updated_at: mutationTime };
   });
 
   return txn.immediate();
@@ -898,10 +915,10 @@ export function supersedeState(
       };
     }
     if (validFrom < existing.valid_from) {
-      throw new Error("valid_from cannot precede the correction target's valid_from timestamp.");
+      throw new PublicValidationError("valid_from cannot precede the correction target's valid_from timestamp.");
     }
     if (validFrom > nowUTC() && !(allowExistingFutureBoundary && validFrom === existing.valid_from)) {
-      throw new Error("valid_from cannot be in the future.");
+      throw new PublicValidationError("valid_from cannot be in the future.");
     }
 
     const resolved = resolveWriteClassification(
@@ -912,7 +929,7 @@ export function supersedeState(
       existing.classification,
     );
     if (compareClassificationLevels(resolved.classification, existing.classification) < 0) {
-      throw new Error("A correction cannot lower the classification of the entry it supersedes.");
+      throw new PublicValidationError("A correction cannot lower the classification of the entry it supersedes.");
     }
 
     const now = nowUTC();
@@ -979,6 +996,7 @@ export function appendLog(
   tags: string[],
   agentId = "default",
   classificationOptions?: ClassificationWriteOptions,
+  managedOptions?: ManagedLogOptions,
 ): {
   id: string;
   timestamp: string;
@@ -997,8 +1015,8 @@ export function appendLog(
 
   const txn = db.transaction(() => {
     db.prepare(
-      `INSERT INTO entries (id, namespace, key, entry_type, content, tags, agent_id, owner_principal_id, created_at, updated_at, valid_from, classification)
-       VALUES (?, ?, NULL, 'log', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO entries (id, namespace, key, entry_type, content, tags, agent_id, owner_principal_id, created_at, updated_at, valid_from, classification, embedding_status)
+       VALUES (?, ?, NULL, 'log', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       namespace,
@@ -1010,9 +1028,10 @@ export function appendLog(
       now,
       now,
       resolvedClassification.classification,
+      managedOptions?.skipEmbeddings ? "failed" : "pending",
     );
 
-    const logPreview = content.length > 80 ? content.slice(0, 80) + "..." : content;
+    const logPreview = managedOptions?.auditDetail ?? (content.length > 80 ? content.slice(0, 80) + "..." : content);
     const classificationSuffix = buildClassificationAuditSuffix(resolvedClassification);
     insertAuditRow(db, now, agentId, "log_append", namespace, null, `${logPreview}${classificationSuffix}`, id);
   });
@@ -1036,6 +1055,7 @@ export function supersedeLog(
   expectedUpdatedAt: string,
   validFrom: string,
   classificationOptions?: ClassificationWriteOptions,
+  managedOptions?: ManagedLogOptions,
 ): SupersedeEntryResult {
   const txn = db.transaction((): SupersedeEntryResult => {
     const existing = db.prepare(
@@ -1063,10 +1083,10 @@ export function supersedeLog(
       };
     }
     if (validFrom < existing.valid_from) {
-      throw new Error("valid_from cannot precede the correction target's valid_from timestamp.");
+      throw new PublicValidationError("valid_from cannot precede the correction target's valid_from timestamp.");
     }
     if (validFrom > nowUTC()) {
-      throw new Error("valid_from cannot be in the future.");
+      throw new PublicValidationError("valid_from cannot be in the future.");
     }
     const resolved = resolveWriteClassification(
       db,
@@ -1076,7 +1096,7 @@ export function supersedeLog(
       existing.classification,
     );
     if (compareClassificationLevels(resolved.classification, existing.classification) < 0) {
-      throw new Error("A correction cannot lower the classification of the entry it supersedes.");
+      throw new PublicValidationError("A correction cannot lower the classification of the entry it supersedes.");
     }
 
     const now = nowUTC();
@@ -1088,8 +1108,8 @@ export function supersedeLog(
     db.prepare(
       `INSERT INTO entries
          (id, namespace, key, entry_type, content, tags, agent_id, owner_principal_id,
-          created_at, updated_at, valid_from, classification)
-       VALUES (?, ?, NULL, 'log', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          created_at, updated_at, valid_from, classification, embedding_status)
+       VALUES (?, ?, NULL, 'log', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       namespace,
@@ -1101,6 +1121,7 @@ export function supersedeLog(
       now,
       validFrom,
       resolved.classification,
+      managedOptions?.skipEmbeddings ? "failed" : "pending",
     );
     db.prepare(
       `INSERT INTO entry_supersessions
@@ -1115,7 +1136,7 @@ export function supersedeLog(
       "supersede",
       namespace,
       null,
-      `log correction${buildClassificationAuditSuffix(resolved)}`,
+      `${managedOptions?.auditDetail ?? "log correction"}${buildClassificationAuditSuffix(resolved)}`,
       id,
     );
     return {
@@ -1129,6 +1150,93 @@ export function supersedeLog(
     };
   });
   return txn.immediate();
+}
+
+/**
+ * Expire managed code-health logs without touching unrelated memory rows.
+ * Correction chains are removed together so the foreign-key lineage and
+ * contract references cannot become dangling. A content-free record-id/hash
+ * tombstone remains until that record's own expiry boundary.
+ */
+export function pruneCodeHealthRecords(db: Database.Database, now = nowUTC()): number {
+  return db.transaction(() => {
+    const expired = db.prepare(`
+      WITH RECURSIVE affected(principal_id, record_id) AS (
+        SELECT principal_id, record_id FROM code_health_records WHERE expires_at <= ?
+        UNION
+        SELECT refs.principal_id, refs.record_id
+          FROM code_health_record_refs refs JOIN affected a
+            ON refs.principal_id = a.principal_id AND refs.referenced_record_id = a.record_id
+      )
+      SELECT DISTINCT r.entry_id FROM code_health_records r
+        JOIN affected a ON a.principal_id = r.principal_id AND a.record_id = r.record_id
+       WHERE r.entry_id IS NOT NULL
+       ORDER BY r.entry_id
+    `).all(now) as Array<{ entry_id: string }>;
+    const visited = new Set<string>();
+    let deleted = 0;
+
+    for (const { entry_id } of expired) {
+      if (visited.has(entry_id)) continue;
+      const lineage = db.prepare(`
+        WITH RECURSIVE linked(id) AS (
+          SELECT ?
+          UNION
+          SELECT CASE WHEN s.predecessor_id = linked.id THEN s.successor_id ELSE s.predecessor_id END
+            FROM entry_supersessions s JOIN linked
+              ON s.predecessor_id = linked.id OR s.successor_id = linked.id
+        )
+        SELECT id FROM linked
+      `).all(entry_id) as Array<{ id: string }>;
+      const ids = lineage.map(({ id }) => id);
+      if (ids.length === 0) continue;
+      for (const id of ids) visited.add(id);
+      const placeholders = ids.map(() => "?").join(", ");
+      const managedCount = (db.prepare(`
+        SELECT COUNT(*) AS count FROM code_health_records
+         WHERE entry_id IN (${placeholders})
+      `).get(...ids) as { count: number }).count;
+      // Fail closed if an unexpected mixed lineage could make this scoped
+      // retention delete touch ordinary memory.
+      if (managedCount !== ids.length) continue;
+
+      if (_vecLoaded) {
+        const removeVector = db.prepare("DELETE FROM entries_vec WHERE entry_id = ?");
+        for (const id of ids) removeVector.run(id);
+      }
+      db.prepare(`DELETE FROM commitments WHERE source_entry_id IN (${placeholders})`).run(...ids);
+      db.prepare(`DELETE FROM entry_supersessions
+                   WHERE predecessor_id IN (${placeholders}) OR successor_id IN (${placeholders})`)
+        .run(...ids, ...ids);
+      const rows = db.prepare(`SELECT id, namespace FROM entries WHERE id IN (${placeholders})`).all(...ids) as Array<{
+        id: string; namespace: string;
+      }>;
+      const removeEntry = db.prepare("DELETE FROM entries WHERE id = ? AND entry_type = 'log'");
+      for (const row of rows) {
+        const result = removeEntry.run(row.id);
+        deleted += result.changes;
+        if (result.changes) {
+          insertAuditRow(db, now, "munin:retention", "delete", row.namespace, null,
+            "code-health evidence expired", row.id);
+        }
+      }
+    }
+
+    db.prepare(`DELETE FROM code_health_record_refs
+                 WHERE EXISTS (SELECT 1 FROM code_health_records r
+                                WHERE r.principal_id = code_health_record_refs.principal_id
+                                  AND r.record_id = code_health_record_refs.record_id AND r.expires_at <= ?)`)
+      .run(now);
+    db.prepare(`DELETE FROM write_receipts
+                 WHERE tool_name = 'memory_code_health'
+                   AND EXISTS (SELECT 1 FROM code_health_records r
+                                WHERE r.principal_id = write_receipts.principal_id
+                                  AND r.record_id = write_receipts.code_health_record_id
+                                  AND r.expires_at <= ?)`).run(now);
+    db.prepare("DELETE FROM code_health_records WHERE entry_id IS NULL AND expires_at <= ?").run(now);
+    db.prepare("DELETE FROM code_health_export_snapshots WHERE expires_at <= ?").run(now);
+    return deleted;
+  }).immediate();
 }
 
 // --- Query / search operations ---
@@ -1245,6 +1353,7 @@ export function filterIdsMatchingFts(
     SELECT e.id FROM entries e
     JOIN entries_fts fts ON e.rowid = fts.rowid
     WHERE entries_fts MATCH ? AND e.is_current = 1 AND e.id IN (${placeholders})
+      AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = e.id)
   `;
   let rows: Array<{ id: string }>;
   try {
@@ -1311,7 +1420,7 @@ export function buildQueryEntriesByFilterStatement(
   } = options;
   const clampedLimit = clampQueryLimit(limit, options);
 
-  let sql = "SELECT * FROM entries WHERE is_current = 1";
+  let sql = "SELECT * FROM entries WHERE is_current = 1 AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)";
   const params: unknown[] = [];
 
   sql = appendNamespaceSqlFilter(sql, params, "namespace", namespace, namespaceMode, namespaceSelectors);
@@ -1371,6 +1480,7 @@ export function buildQueryEntriesLexicalStatement(
     SELECT e.*, bm25(entries_fts) as lexical_score FROM entries e
     JOIN entries_fts fts ON e.rowid = fts.rowid
     WHERE entries_fts MATCH ? AND e.is_current = 1
+      AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = e.id)
   `;
   const params: unknown[] = [rawFts5 ? query : escapeFtsQuery(query)];
 
@@ -1444,6 +1554,7 @@ export function listNamespaces(db: Database.Database): NamespaceCount[] {
               MAX(updated_at) as last_activity_at
        FROM entries
        WHERE is_current = 1
+         AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
        GROUP BY namespace
        ORDER BY namespace`,
     )
@@ -1465,6 +1576,7 @@ export function listNamespacesByClassification(
               MAX(updated_at) as last_activity_at
        FROM entries
        WHERE is_current = 1 AND classification IN (${placeholders})
+         AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
        GROUP BY namespace
        ORDER BY namespace`,
     )
@@ -1531,6 +1643,7 @@ export function summarizeNamespaceLogsByClassification(
          WHERE namespace = ?
            AND entry_type = 'log'
            AND is_current = 1
+           AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
            AND classification IN (${placeholders})`,
       )
       .get(namespace, ...visibleLevels) as Omit<LogSummary, "recent">
@@ -1551,7 +1664,8 @@ export function listNamespaceContents(
   const logStats = (db
     .prepare(
       `SELECT COUNT(*) as log_count, MIN(created_at) as earliest, MAX(created_at) as latest
-       FROM entries WHERE namespace = ? AND entry_type = 'log' AND is_current = 1`,
+       FROM entries WHERE namespace = ? AND entry_type = 'log' AND is_current = 1
+         AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)`,
     )
     .get(namespace) as { log_count: number; earliest: string | null; latest: string | null }) ?? { log_count: 0, earliest: null, latest: null };
 
@@ -1559,6 +1673,7 @@ export function listNamespaceContents(
     .prepare(
       `SELECT id, substr(content, 1, 200) as content_preview, tags, agent_id, owner_principal_id, created_at, classification
        FROM entries WHERE namespace = ? AND entry_type = 'log' AND is_current = 1
+         AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
        ORDER BY rowid DESC LIMIT 5`,
     )
     .all(namespace) as LogPreview[];
@@ -1582,7 +1697,7 @@ export function listEntriesForDerivation(
   options: DerivationEntryOptions = {},
 ): Entry[] {
   const { namespace, namespaceMode = "exact", since } = options;
-  let sql = "SELECT * FROM entries WHERE is_current = 1";
+  let sql = "SELECT * FROM entries WHERE is_current = 1 AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)";
   const params: unknown[] = [];
 
   sql = appendNamespaceSqlFilter(sql, params, "namespace", namespace, namespaceMode);
@@ -1603,7 +1718,11 @@ export function listEntriesForDerivation(
  * set. Its private snapshot probe uses a separate internal sentinel cap.
  */
 export const MAX_QUERY_LIMIT = 50;
-/** Exact snapshot pagination refuses broader result sets rather than lying about totals. */
+/**
+ * Maximum candidates a query snapshot keeps. Broader candidate sets are truncated
+ * to the best matches in retrieval order and the response is flagged with
+ * `retrieval.candidates_truncated`, so totals are never presented as exact when they are not.
+ */
 export const MAX_QUERY_SNAPSHOT_MATCHES = 500;
 export const MAX_ACTIVE_QUERY_SNAPSHOTS_PER_PRINCIPAL = 3;
 export const MAX_ACTIVE_QUERY_SNAPSHOTS_GLOBAL = 8;
@@ -2415,7 +2534,7 @@ export class DeletePreviewStaleError extends Error {
  */
 export class DeletePreviewPartialLineageError extends Error {
   constructor() {
-    super("Deletion would remove only part of a correction chain; no preview token was generated.");
+    super("Deletion would remove only part of a correction chain or required code-health context; no preview token was generated.");
     this.name = "DeletePreviewPartialLineageError";
   }
 }
@@ -2489,12 +2608,32 @@ function assertCompleteLineageSelection(
   }
 }
 
+function assertCompleteCodeHealthReferenceSelection(
+  db: Database.Database,
+  selectionSql: string,
+  params: unknown[],
+): void {
+  const partial = db.prepare(`
+    WITH selected(id) AS (${selectionSql})
+    SELECT 1 FROM code_health_record_refs refs
+      JOIN code_health_records source
+        ON source.principal_id = refs.principal_id AND source.record_id = refs.record_id
+      JOIN code_health_records target
+        ON target.principal_id = refs.principal_id AND target.record_id = refs.referenced_record_id
+     WHERE source.entry_id IS NOT NULL AND target.entry_id IS NOT NULL
+       AND ((source.entry_id IN (SELECT id FROM selected)) != (target.entry_id IN (SELECT id FROM selected)))
+     LIMIT 1
+  `).get(...params);
+  if (partial) throw new DeletePreviewPartialLineageError();
+}
+
 function deleteLineageForSelection(
   db: Database.Database,
   selectionSql: string,
   params: unknown[],
 ): void {
   assertCompleteLineageSelection(db, selectionSql, params);
+  assertCompleteCodeHealthReferenceSelection(db, selectionSql, params);
   db.prepare(
     `DELETE FROM entry_supersessions
      WHERE predecessor_id IN (${selectionSql}) OR successor_id IN (${selectionSql})`,
@@ -2640,6 +2779,7 @@ export function previewDelete(
     ? "SELECT id FROM entries WHERE namespace = ?"
     : "SELECT id FROM entries WHERE namespace = ? AND COALESCE(owner_principal_id, agent_id) = ?";
   assertCompleteLineageSelection(db, selectionSql, stateParams);
+  assertCompleteCodeHealthReferenceSelection(db, selectionSql, stateParams);
   const keys: string[] = [];
   let stateCount = 0;
   let currentStateCount = 0;
@@ -2742,6 +2882,7 @@ export function previewDeleteByClassification(
     ? `SELECT id FROM entries WHERE namespace = ? AND classification IN (${placeholders})`
     : `SELECT id FROM entries WHERE namespace = ? AND COALESCE(owner_principal_id, agent_id) = ? AND classification IN (${placeholders})`;
   assertCompleteLineageSelection(db, selectionSql, stateParams);
+  assertCompleteCodeHealthReferenceSelection(db, selectionSql, stateParams);
   const keys: string[] = [];
   let stateCount = 0;
   let currentStateCount = 0;
@@ -2894,6 +3035,8 @@ export interface SemanticQueryOptions {
    * with callers that do not yet supply a model name.
    */
   queryEmbeddingModel?: string;
+  /** Canonical embedding manifest. Exact-match before ranking; NULL legacy vectors are excluded. */
+  queryEmbeddingIdentity?: string;
 }
 
 export function queryEntriesSemantic(
@@ -2915,6 +3058,7 @@ interface SemanticFilterOptions {
 
 function passesSemanticFilters(entry: Entry, opts: SemanticFilterOptions): boolean {
   if (entry.is_current !== 1) return false;
+  if ((JSON.parse(entry.tags) as string[]).includes("code-health:evidence-v1")) return false;
   if (opts.namespaceSelectors !== undefined && opts.namespaceSelectors !== null) {
     if (!matchesNamespaceSelectors(entry.namespace, opts.namespaceSelectors)) return false;
   }
@@ -2946,6 +3090,7 @@ export function queryEntriesSemanticScored(
     until,
     maxDistance,
     queryEmbeddingModel,
+    queryEmbeddingIdentity,
   } = options;
   const clampedLimit = clampQueryLimit(limit, options);
   const now = nowUTC();
@@ -2977,6 +3122,10 @@ export function queryEntriesSemanticScored(
     if (queryEmbeddingModel !== undefined) {
       sql += " AND e.embedding_model = ?";
       params.push(queryEmbeddingModel);
+    }
+    if (queryEmbeddingIdentity !== undefined) {
+      sql += " AND e.embedding_identity = ?";
+      params.push(queryEmbeddingIdentity);
     }
 
     if (entryType) {
@@ -3029,26 +3178,34 @@ export function queryEntriesSemanticScored(
     return results;
   }
 
-  // When queryEmbeddingModel is set, the global vec0 KNN window can be
+  // With a model or identity filter, the global vec0 KNN window can be
   // starved: if more than knnFetch stale-model vectors rank closer than the
   // active-model candidates, the KNN window fills with entries that are then
   // filtered out — returning empty results even though valid vectors exist.
   //
-  // Fix: use an exact vec_distance_L2 scan pre-filtered by embedding_model so
-  // only model-matched vectors are scored. No ANN window, no starvation.
+  // Use an exact vec_distance_L2 scan pre-filtered by model and identity so
+  // only compatible vectors are scored. No ANN window, no starvation.
   // This mirrors the exactNamespaceScan path; it is the correct semantics for
   // a model-filtered search and is acceptable in production because:
   //   a) The scan is bounded to the model-matched subset (convergence shrinks
   //      this to ~0 stale rows once the worker finishes re-embedding).
   //   b) Correctness beats latency — returning mixed-space noise is far worse
   //      than a slightly slower scan during the convergence window.
-  if (queryEmbeddingModel !== undefined) {
+  if (queryEmbeddingModel !== undefined || queryEmbeddingIdentity !== undefined) {
     let sql = `
       SELECT e.*, vec_distance_L2(v.embedding, ?) AS distance
       FROM entries_vec v
       JOIN entries e ON e.id = v.entry_id
-      WHERE e.embedding_model = ? AND e.is_current = 1`;
-    const params: unknown[] = [queryEmbedding, queryEmbeddingModel];
+      WHERE e.is_current = 1`;
+    const params: unknown[] = [queryEmbedding];
+    if (queryEmbeddingModel !== undefined) {
+      sql += " AND e.embedding_model = ?";
+      params.push(queryEmbeddingModel);
+    }
+    if (queryEmbeddingIdentity !== undefined) {
+      sql += " AND e.embedding_identity = ?";
+      params.push(queryEmbeddingIdentity);
+    }
 
     sql = appendNamespaceSqlFilter(sql, params, "e.namespace", namespace, effectiveNamespaceMode, namespaceSelectors);
 
@@ -3105,7 +3262,7 @@ export function queryEntriesSemanticScored(
   // Fetch enough KNN candidates to satisfy clampedLimit after filtering.
   // vec0 KNN queries can't include tag/namespace predicates, so we
   // over-fetch and filter inline, stopping once we have enough matches.
-  // Only reached when queryEmbeddingModel is NOT set (backward-compat, or
+  // Only reached without model/identity filters (backward-compat, or
   // callers that opt out of the model guard explicitly).
   const knnFetch = Math.min(Math.max(clampedLimit * 10, 100), MAX_QUERY_PROBE_LIMIT);
 
@@ -3263,8 +3420,8 @@ export function queryEntriesHybridScored(
     });
   }
 
-  // Sort by score descending
-  scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
+  // Score descending; ties by lexical rank, semantic rank, then id
+  scored.sort(compareHybridResults);
 
   return { results: scored.slice(0, limit), ftsRelaxed };
 }
@@ -3276,23 +3433,27 @@ export function storeEmbedding(
   entryId: string,
   embedding: Buffer,
   model: string,
+  identity?: string,
 ): void {
-  const current = db.prepare(
-    "SELECT 1 FROM entries WHERE id = ? AND is_current = 1",
-  ).get(entryId);
-  if (!current) {
+  db.transaction(() => {
+    const current = db.prepare(
+      "SELECT 1 FROM entries WHERE id = ? AND is_current = 1",
+    ).get(entryId);
+    if (!current) {
+      db.prepare("DELETE FROM entries_vec WHERE entry_id = ?").run(entryId);
+      return;
+    }
+    // vec0 has no UPSERT. Keep replacement and provenance in one transaction.
     db.prepare("DELETE FROM entries_vec WHERE entry_id = ?").run(entryId);
-    return;
-  }
-  // Delete existing, then insert (vec0 doesn't support UPSERT)
-  db.prepare("DELETE FROM entries_vec WHERE entry_id = ?").run(entryId);
-  db.prepare(
-    "INSERT INTO entries_vec (entry_id, embedding) VALUES (?, ?)",
-  ).run(entryId, embedding);
-
-  db.prepare(
-    "UPDATE entries SET embedding_status = 'generated', embedding_model = ? WHERE id = ? AND updated_at = (SELECT updated_at FROM entries WHERE id = ?)",
-  ).run(model, entryId, entryId);
+    db.prepare(
+      "INSERT INTO entries_vec (entry_id, embedding) VALUES (?, ?)",
+    ).run(entryId, embedding);
+    db.prepare(
+      `UPDATE entries SET embedding_status = 'generated', embedding_model = ?, embedding_identity = ?,
+              embedding_claimed_at = NULL, embedding_claim_token = NULL
+        WHERE id = ?`,
+    ).run(model, identity ?? null, entryId);
+  })();
 }
 
 export function removeEmbedding(
@@ -3477,7 +3638,8 @@ export function logRetrievalEvent(
         input.sessionId,
         now,
         input.toolName,
-        input.queryText ?? null,
+        // Telemetry must not retain credentials pasted as queries (#409).
+        typeof input.queryText === "string" ? redactSecrets(input.queryText) : null,
         input.requestedMode ?? null,
         input.actualMode ?? null,
         JSON.stringify(input.resultIds),
@@ -4025,7 +4187,8 @@ export function logRetrievalFeedback(
       eventId,
       input.sessionId,
       input.feedbackType,
-      input.queryText ?? null,
+      // Same masking as retrieval_events.query_text (#409).
+      typeof input.queryText === "string" ? redactSecrets(input.queryText) : null,
       input.expectedNamespace ?? null,
       input.expectedKey ?? null,
       input.expectedEntryId ?? null,
@@ -4223,7 +4386,7 @@ export function getAuditHistory(
   if (since !== undefined) {
     const d = new Date(since);
     if (isNaN(d.getTime())) {
-      throw new Error(`Invalid "since" value: "${since}". Must be a valid ISO 8601 timestamp.`);
+      throw new PublicValidationError(`Invalid "since" value: "${since}". Must be a valid ISO 8601 timestamp.`);
     }
   }
 
@@ -4272,18 +4435,18 @@ export function getAuditHistoryPage(
   if (since !== undefined) {
     const d = new Date(since);
     if (isNaN(d.getTime())) {
-      throw new Error(`Invalid "since" value: "${since}". Must be a valid ISO 8601 timestamp.`);
+      throw new PublicValidationError(`Invalid "since" value: "${since}". Must be a valid ISO 8601 timestamp.`);
     }
   }
 
   if (cursor !== undefined && (!Number.isInteger(cursor) || cursor < 0)) {
-    throw new Error(`Invalid "cursor" value: "${cursor}". Must be a non-negative integer.`);
+    throw new PublicValidationError(`Invalid "cursor" value: "${cursor}". Must be a non-negative integer.`);
   }
   if (olderCursor !== undefined && (!Number.isInteger(olderCursor) || olderCursor < 0)) {
-    throw new Error(`Invalid "older_cursor" value: "${olderCursor}". Must be a non-negative integer.`);
+    throw new PublicValidationError(`Invalid "older_cursor" value: "${olderCursor}". Must be a non-negative integer.`);
   }
   if (cursor !== undefined && olderCursor !== undefined) {
-    throw new Error(`"cursor" and "older_cursor" are mutually exclusive.`);
+    throw new PublicValidationError(`"cursor" and "older_cursor" are mutually exclusive.`);
   }
 
   let sql = "SELECT id, timestamp, agent_id, action, namespace, key, detail, entry_id FROM audit_log WHERE 1=1";
@@ -4662,28 +4825,46 @@ export function getNamespaceStateEntries(
  * supplied classification ceiling. Intake and other derived analysis must use
  * this instead of computing over hidden rows and filtering afterward.
  */
+export interface IntakeEntrySample {
+  entries: Entry[];
+  truncated: boolean;
+}
+
+export interface IntakeEntrySampleOptions {
+  exactKey?: string | null;
+  excludeEntryIds?: string[];
+  limit?: number;
+}
+
 export function getNamespaceEntriesForIntake(
   db: Database.Database,
   namespace: string,
   maxClassification: ClassificationLevel,
-  limit = 100,
-): Entry[] {
+  options: IntakeEntrySampleOptions = {},
+): IntakeEntrySample {
   const visibleLevels = getVisibleClassificationLevels(maxClassification);
-  const boundedLimit = Math.min(Math.max(Math.trunc(limit), 1), 200);
+  const boundedLimit = Math.min(Math.max(Math.trunc(options.limit ?? 100), 1), 200);
   const maxContentChars = 8_000;
   const now = nowUTC();
-  return db
-    .prepare(
-      `SELECT id, namespace, key, entry_type,
+  const excludedIds = [...new Set(options.excludeEntryIds ?? [])];
+  const excludeSql = excludedIds.length > 0
+    ? ` AND entries.id NOT IN (${excludedIds.map(() => "?").join(", ")})`
+    : "";
+  const baseWhere = `namespace = ?
+         AND is_current = 1
+         AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
+         AND (entry_type != 'state' OR valid_until IS NULL OR valid_until > ?)
+         AND classification IN (${classificationInClause(visibleLevels)})${excludeSql}`;
+  const selectColumns = `SELECT id, namespace, key, entry_type,
               substr(content, 1, ?) AS content,
               tags, agent_id, owner_principal_id, created_at, updated_at,
               valid_from, valid_until, is_current, classification,
               embedding_status, embedding_model
-       FROM entries
-       WHERE namespace = ?
-         AND is_current = 1
-         AND (entry_type != 'state' OR valid_until IS NULL OR valid_until > ?)
-         AND classification IN (${classificationInClause(visibleLevels)})
+       FROM entries`;
+  const rows = db
+    .prepare(
+      `${selectColumns}
+       WHERE ${baseWhere}
        ORDER BY updated_at DESC, rowid DESC
        LIMIT ?`,
     )
@@ -4692,8 +4873,38 @@ export function getNamespaceEntriesForIntake(
       namespace,
       now,
       ...visibleLevels,
-      boundedLimit,
+      ...excludedIds,
+      boundedLimit + 1,
     ) as Entry[];
+  const entries = rows.slice(0, boundedLimit);
+  const truncated = rows.length > boundedLimit;
+
+  if (options.exactKey != null && !entries.some((entry) => entry.key === options.exactKey)) {
+    const sentinel = rows[boundedLimit];
+    let exact = sentinel?.key === options.exactKey ? sentinel : undefined;
+    if (!exact) {
+      exact = db
+        .prepare(
+          `${selectColumns}
+           WHERE ${baseWhere} AND entry_type = 'state' AND key = ?
+           LIMIT 1`,
+        )
+        .get(
+          maxContentChars,
+          namespace,
+          now,
+          ...visibleLevels,
+          ...excludedIds,
+          options.exactKey,
+        ) as Entry | undefined;
+    }
+    if (exact) {
+      entries.unshift(exact);
+      entries.length = Math.min(entries.length, boundedLimit);
+    }
+  }
+
+  return { entries, truncated };
 }
 
 /**
@@ -4744,6 +4955,7 @@ export function getNamespacesNeedingConsolidation(
     LEFT JOIN consolidation_metadata cm ON cm.namespace = e.namespace
     WHERE e.entry_type = 'log'
       AND e.is_current = 1
+      AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = e.id)
       AND ${trackedClause}
       AND (
         cm.last_log_created_at IS NULL
@@ -4794,6 +5006,7 @@ export function hasMoreLogsAfter(
       `SELECT 1 FROM entries
          WHERE namespace = ? AND entry_type = 'log'
            AND is_current = 1
+           AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
            AND (created_at > ? OR (created_at = ? AND id > ?))
          LIMIT 1`,
     )
@@ -4833,6 +5046,7 @@ export function getLogsForConsolidation(
       `SELECT * FROM entries
          WHERE namespace = ? AND entry_type = 'log'
            AND is_current = 1
+           AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
            ${where}
          ${order}${limitClause}`,
     );
@@ -4846,6 +5060,7 @@ export function getLogsForConsolidation(
     `SELECT * FROM entries
        WHERE namespace = ? AND entry_type = 'log'
          AND is_current = 1
+         AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
        ${order}${limitClause}`,
   );
   return (hasLimit ? stmt.all(namespace, maxLogs) : stmt.all(namespace)) as Entry[];
@@ -5080,20 +5295,20 @@ export interface EmbeddingQueueCounts {
   processing: number;
   generated: number;
   failed: number;
-  /** Entries with embedding_status='generated' whose model matches activeModel. */
+  /** Generated entries matching the active model and, when provided, identity. */
   generated_current: number;
-  /** Entries with embedding_status='generated' whose model is set but != activeModel. */
+  /** Generated entries with known metadata incompatible with the active space. */
   generated_stale: number;
-  /** Entries with embedding_status='generated' whose model is NULL. */
+  /** Generated entries missing model or, in identity-aware mode, identity metadata. */
   generated_null: number;
   /**
-   * Entries that need re-embedding: generated_stale + generated_null + pending.
-   * Does NOT include processing (those are in-flight).
+   * Incompatible generated entries plus pending work. Identity-aware callers
+   * also count failed and processing work until it yields compatible vectors.
    */
   reembedding_backlog: number;
   total: number;
   /**
-   * Percentage of total entries with generated embeddings (0–100), or `null`
+   * Percentage with compatible embeddings (all generated in legacy mode), or `null`
    * when there are no entries at all (total == 0). `null` (not 0) so consumers
    * can distinguish "nothing to cover" from "0% covered".
    */
@@ -5104,31 +5319,63 @@ export function getEmbeddingQueueCounts(
   db: Database.Database,
   activeModel: string,
   isOwner: boolean,
+  activeIdentity?: string,
 ): EmbeddingQueueCounts {
   if (!isOwner) throw new Error("memory_health helpers are owner-only");
+  return countEmbeddingCompatibility(db, activeModel, activeIdentity, true, true);
+}
+
+/** Read-only compatibility preview, including databases that predate identity metadata. */
+export function previewEmbeddingCompatibility(
+  db: Database.Database,
+  activeModel: string,
+  activeIdentity: string,
+  isOwner: boolean,
+): EmbeddingQueueCounts {
+  if (!isOwner) throw new Error("memory_health helpers are owner-only");
+  const columns = db.prepare("PRAGMA table_info(entries)").all() as Array<{ name: string }>;
+  const hasIdentity = columns.some(({ name }) => name === "embedding_identity");
+  const hasCodeHealth = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'code_health_records'",
+  ).get() !== undefined;
+  return countEmbeddingCompatibility(db, activeModel, activeIdentity, hasIdentity, hasCodeHealth);
+}
+
+function countEmbeddingCompatibility(
+  db: Database.Database,
+  activeModel: string,
+  activeIdentity: string | undefined,
+  hasIdentity: boolean,
+  hasCodeHealth: boolean,
+): EmbeddingQueueCounts {
+  const identityAware = activeIdentity !== undefined;
+  const identityColumn = hasIdentity ? "embedding_identity" : "NULL";
+  const compatible = identityAware
+    ? `embedding_model = ? AND ${identityColumn} = ?`
+    : "embedding_model = ?";
+  const unknown = identityAware
+    ? `(embedding_model IS NULL OR ${identityColumn} IS NULL)`
+    : "embedding_model IS NULL";
+  const stale = identityAware
+    ? `embedding_model IS NOT NULL AND ${identityColumn} IS NOT NULL AND (embedding_model != ? OR ${identityColumn} != ?)`
+    : "embedding_model IS NOT NULL AND embedding_model != ?";
+  const params = identityAware
+    ? [activeModel, activeIdentity, activeModel, activeIdentity]
+    : [activeModel, activeModel];
   const rows = db.prepare(
     `SELECT
        SUM(CASE WHEN embedding_status = 'pending'    THEN 1 ELSE 0 END) AS pending,
        SUM(CASE WHEN embedding_status = 'processing' THEN 1 ELSE 0 END) AS processing,
        SUM(CASE WHEN embedding_status = 'generated'  THEN 1 ELSE 0 END) AS generated,
        SUM(CASE WHEN embedding_status = 'failed'     THEN 1 ELSE 0 END) AS failed,
-       SUM(CASE WHEN embedding_status = 'generated' AND embedding_model = ?    THEN 1 ELSE 0 END) AS generated_current,
-       SUM(CASE WHEN embedding_status = 'generated' AND embedding_model != ? AND embedding_model IS NOT NULL THEN 1 ELSE 0 END) AS generated_stale,
-       SUM(CASE WHEN embedding_status = 'generated' AND embedding_model IS NULL THEN 1 ELSE 0 END) AS generated_null,
+       SUM(CASE WHEN embedding_status = 'generated' AND (${compatible}) THEN 1 ELSE 0 END) AS generated_current,
+       SUM(CASE WHEN embedding_status = 'generated' AND (${stale}) THEN 1 ELSE 0 END) AS generated_stale,
+       SUM(CASE WHEN embedding_status = 'generated' AND ${unknown} THEN 1 ELSE 0 END) AS generated_null,
        COUNT(*) AS total
      FROM entries
-     WHERE is_current = 1`,
-  ).get(activeModel, activeModel) as {
-    pending: number | null;
-    processing: number | null;
-    generated: number | null;
-    failed: number | null;
-    generated_current: number | null;
-    generated_stale: number | null;
-    generated_null: number | null;
-    total: number | null;
-  };
-
+     WHERE is_current = 1
+       ${hasCodeHealth ? "AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)" : ""}`,
+  ).get(...params) as Record<"pending" | "processing" | "generated" | "failed" | "generated_current" | "generated_stale" | "generated_null" | "total", number | null>;
   const pending = rows.pending ?? 0;
   const processing = rows.processing ?? 0;
   const generated = rows.generated ?? 0;
@@ -5137,20 +5384,13 @@ export function getEmbeddingQueueCounts(
   const generated_stale = rows.generated_stale ?? 0;
   const generated_null = rows.generated_null ?? 0;
   const total = rows.total ?? 0;
-  const reembedding_backlog = generated_stale + generated_null + pending;
-  const coverage_pct = total > 0 ? Math.round((generated / total) * 1000) / 10 : null;
-
+  const reembedding_backlog = generated_stale + generated_null + pending
+    + (identityAware ? processing + failed : 0);
+  const covered = identityAware ? generated_current : generated;
+  const coverage_pct = total > 0 ? Math.round((covered / total) * 1000) / 10 : null;
   return {
-    pending,
-    processing,
-    generated,
-    failed,
-    generated_current,
-    generated_stale,
-    generated_null,
-    reembedding_backlog,
-    total,
-    coverage_pct,
+    pending, processing, generated, failed, generated_current, generated_stale,
+    generated_null, reembedding_backlog, total, coverage_pct,
   };
 }
 
@@ -5170,7 +5410,8 @@ export function getMemorySizeCounts(db: Database.Database, isOwner: boolean): Me
        SUM(CASE WHEN entry_type = 'log'   THEN 1 ELSE 0 END) AS log_count,
        COUNT(*) AS total,
        COUNT(DISTINCT namespace) AS ns_count
-     FROM entries`,
+     FROM entries
+     WHERE NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)`,
   ).get() as {
     state_count: number | null;
     log_count: number | null;
@@ -5406,7 +5647,9 @@ export interface ClassificationDistribution {
 export function getClassificationDistribution(db: Database.Database, isOwner: boolean): ClassificationDistribution {
   if (!isOwner) throw new Error("memory_health helpers are owner-only");
   const rows = db.prepare(
-    `SELECT classification, COUNT(*) AS cnt FROM entries GROUP BY classification`,
+    `SELECT classification, COUNT(*) AS cnt FROM entries
+      WHERE NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)
+      GROUP BY classification`,
   ).all() as Array<{ classification: string; cnt: number }>;
 
   const dist: ClassificationDistribution = {

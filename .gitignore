@@ -21,6 +21,7 @@ docs/*
 !docs/phase-4-engineering-plan.md
 !docs/platform-validation-plan.md
 !docs/usage-model.md
+!docs/transport-flows.md
 !docs/claude-md-template.md
 !docs/authorization-matrix.md
 !docs/offsite-backup.md
@@ -31,8 +32,11 @@ docs/*
 !docs/librarian-architecture.md
 !docs/librarian-engineering-plan.md
 !docs/state-of-memory-systems-2026.md
+!docs/embedding-compatibility.md
 !docs/memory-health-spec.md
 !docs/memory-health.schema.json
+!docs/code-health.md
+!docs/code-health-agent-v1.schema.json
 !docs/untrusted-content-boundary.md
 !docs/adr/
 !docs/examples/

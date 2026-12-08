@@ -1,14 +1,21 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { createTestStorage } from "./helpers/test-storage.js";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const backupScript = join(repoRoot, "scripts", "backup-to-nas.sh");
 const statusScript = join(repoRoot, "scripts", "nas-backup-status.sh");
 const backupUnit = readFileSync(join(repoRoot, "munin-backup.service"), "utf8");
+const TEST_STORAGE = createTestStorage("backup-script");
+const testPath = (name: string): string => join(TEST_STORAGE.dir, name);
+// Keep mount and outside fixtures as distinct siblings under one unique root.
+// This remains outside-safe when TMPDIR itself is /tmp on Linux.
+const mountFixture = join(TEST_STORAGE.dir, "mounted-volume");
+const outsideFixture = join(TEST_STORAGE.dir, "outside-volume");
 
 const scratchDirs: string[] = [];
 
@@ -48,11 +55,13 @@ function stubSqlite3(binDir: string): void {
   writeExecutable(
     join(binDir, "sqlite3"),
     `#!/bin/bash
-if [[ "\$2" == .backup* ]]; then
-  : > "\${2#.backup }"
+sql="\${@: -1}"
+if [[ "\$sql" == "VACUUM INTO '"* ]]; then
+  f="\${sql#VACUUM INTO \\'}"
+  : > "\${f%\\'}"
   exit 0
 fi
-if [[ "\$2" == *integrity_check* ]]; then
+if [[ "\$sql" == *integrity_check* ]]; then
   echo ok
   exit 0
 fi
@@ -61,6 +70,8 @@ exit 0
   );
 }
 
+const hasSqlite3 = spawnSync("sqlite3", ["--version"]).status === 0;
+
 afterEach(() => {
   vi.unstubAllEnvs();
   while (scratchDirs.length > 0) {
@@ -68,6 +79,8 @@ afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+afterAll(TEST_STORAGE.cleanup);
 
 describe("backup destination safety", () => {
   it("keeps inherited temporary paths intact when configuration fails before staging", () => {
@@ -110,7 +123,7 @@ describe("backup destination safety", () => {
   });
 
   it("fails closed before snapshotting when no destination is explicitly configured", () => {
-    const env = { ...scriptEnv(), HOME: "/tmp/munin-backup-test-home" };
+    const env = { ...scriptEnv(), HOME: testPath("home") };
     delete env.MUNIN_BACKUP_DIR;
 
     const result = spawnSync("bash", [backupScript], { env, encoding: "utf8" });
@@ -122,8 +135,8 @@ describe("backup destination safety", () => {
   it("fails closed when no mount root is explicitly configured", () => {
     const env = {
       ...scriptEnv(),
-      HOME: "/tmp/munin-backup-test-home",
-      MUNIN_BACKUP_DIR: "/tmp/munin-backup-test-mount/munin-memory",
+      HOME: testPath("home"),
+      MUNIN_BACKUP_DIR: testPath("mount/munin-memory"),
     };
     delete env.MUNIN_BACKUP_MOUNT;
 
@@ -136,9 +149,9 @@ describe("backup destination safety", () => {
   it("fails before snapshotting when the configured mount is not active", () => {
     const env = {
       ...scriptEnv(),
-      HOME: "/tmp/munin-backup-test-home",
-      MUNIN_BACKUP_DIR: "/tmp/munin-memory",
-      MUNIN_BACKUP_MOUNT: "/tmp",
+      HOME: testPath("home"),
+      MUNIN_BACKUP_DIR: join(mountFixture, "munin-memory"),
+      MUNIN_BACKUP_MOUNT: mountFixture,
       MUNIN_MOUNTPOINT_BIN: "false",
     };
 
@@ -151,9 +164,9 @@ describe("backup destination safety", () => {
   it("rejects a destination outside the configured mount root", () => {
     const env = {
       ...scriptEnv(),
-      HOME: "/tmp/munin-backup-test-home",
-      MUNIN_BACKUP_DIR: "/var/tmp/munin-memory",
-      MUNIN_BACKUP_MOUNT: "/tmp",
+      HOME: testPath("home"),
+      MUNIN_BACKUP_DIR: join(outsideFixture, "munin-memory"),
+      MUNIN_BACKUP_MOUNT: mountFixture,
       MUNIN_MOUNTPOINT_BIN: "true",
     };
 
@@ -166,8 +179,8 @@ describe("backup destination safety", () => {
   it("rejects the system root as a backup mount", () => {
     const env = {
       ...scriptEnv(),
-      HOME: "/tmp/munin-backup-test-home",
-      MUNIN_BACKUP_DIR: "/tmp/munin-memory",
+      HOME: testPath("home"),
+      MUNIN_BACKUP_DIR: testPath("munin-memory"),
       MUNIN_BACKUP_MOUNT: "/",
       MUNIN_MOUNTPOINT_BIN: "true",
     };
@@ -181,7 +194,7 @@ describe("backup destination safety", () => {
   it("requires the destination to be a strict child of the mount root", () => {
     const env = {
       ...scriptEnv(),
-      HOME: "/tmp/munin-backup-test-home",
+      HOME: testPath("home"),
       MUNIN_BACKUP_DIR: "/tmp",
       MUNIN_BACKUP_MOUNT: "/tmp",
       MUNIN_MOUNTPOINT_BIN: "true",
@@ -589,5 +602,152 @@ exit 1
     // Nothing may be written through the escaping link.
     expect(existsSync(join(outside, "memory.db"))).toBe(false);
     expect(spawnSync("ls", [outside], { encoding: "utf8" }).stdout.trim()).toBe("");
+  });
+});
+
+describe("snapshot under concurrent writes (MUNIN-421)", () => {
+  it.skipIf(!hasSqlite3)("completes with VACUUM INTO while another connection writes, and the integrity check passes", async () => {
+    const scratch = makeScratch();
+    const binDir = join(scratch, "bin");
+    const remoteDir = join(scratch, "remote");
+    const staging = join(scratch, "staging");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(remoteDir, { recursive: true });
+    mkdirSync(staging, { recursive: true });
+    const db = join(scratch, "memory.db");
+    const seed = spawnSync(
+      "sqlite3",
+      [db, "PRAGMA journal_mode=WAL; CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<20000) INSERT INTO t(v) SELECT hex(randomblob(64)) FROM c;"],
+      { encoding: "utf8" },
+    );
+    expect(seed.status).toBe(0);
+
+    // Stubbed remote copy: no network, no NAS. "ssh" runs nothing remote but
+    // answers the size probe; "rsync" copies into a local directory.
+    writeExecutable(
+      join(binDir, "fake-ssh"),
+      `#!/bin/bash
+if [[ "$*" == *"stat -c"* ]]; then
+  f=$(printf '%s' "$*" | grep -o "memory-[0-9-]*[.]db" | head -1)
+  stat -c '%s' "${remoteDir}/$(basename "$f")" 2>/dev/null || stat -f '%z' "${remoteDir}/$(basename "$f")"
+fi
+exit 0
+`,
+    );
+    writeExecutable(join(binDir, "fake-rsync"), `#!/bin/bash\ncp "$2" "${remoteDir}/$(basename "\${3#*:}")"\n`);
+
+    // Concurrent writer: a separate connection committing continuously.
+    const stopFile = join(scratch, "stop");
+    const spawnWriter = () => spawn(
+      "bash",
+      ["-c", `while [ ! -e "${stopFile}" ]; do sqlite3 "${db}" "PRAGMA busy_timeout=5000; INSERT INTO t(v) SELECT hex(randomblob(64)) FROM t LIMIT 200;" >/dev/null 2>&1; done`],
+      { stdio: "ignore" },
+    );
+    // Several aggressive writers to provoke "database is locked" on an unguarded snapshot.
+    const writers = [spawnWriter(), spawnWriter(), spawnWriter()];
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      const result = spawnSync("bash", [backupScript], {
+        env: {
+          ...scriptEnv(),
+          HOME: scratch,
+          MUNIN_BACKUP_DB: db,
+          ...(process.env.MUNIN_TEST_BUSY_TIMEOUT_MS ? { MUNIN_BACKUP_BUSY_TIMEOUT_MS: process.env.MUNIN_TEST_BUSY_TIMEOUT_MS } : {}),
+          MUNIN_BACKUP_STAGING: staging,
+          MUNIN_BACKUP_HOST: "backup@example.invalid",
+          MUNIN_BACKUP_REMOTE_DIR: remoteDir,
+          MUNIN_SSH_BIN: join(binDir, "fake-ssh"),
+          MUNIN_RSYNC_BIN: join(binDir, "fake-rsync"),
+        },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      const out = `${result.stdout}\n${result.stderr}`;
+      expect(result.status, out).toBe(0);
+      expect(result.stderr).not.toContain("ERROR");
+      expect(result.stdout).toContain("Backup complete: memory-");
+      for (const marker of ["snapshot start", "snapshot done", "integrity_check ok", "transfer start", "retention done"]) {
+        expect(result.stdout).toContain(`[step] ${marker}`);
+      }
+      const names = spawnSync("ls", [remoteDir], { encoding: "utf8" }).stdout.trim().split("\n");
+      expect(names).toHaveLength(1);
+      const copy = join(remoteDir, names[0]!);
+      const check = spawnSync("sqlite3", [copy, "PRAGMA integrity_check;"], { encoding: "utf8" });
+      expect(check.stdout.trim()).toBe("ok");
+      expect(existsSync(join(staging, names[0]!))).toBe(false);
+    } finally {
+      writeFileSync(stopFile, "");
+      await Promise.all(writers.map((w) => new Promise((r) => w.once("exit", r))));
+    }
+  }, 90_000);
+
+  it("uses VACUUM INTO, not the online .backup API", () => {
+    const src = readFileSync(backupScript, "utf8");
+    expect(src).toContain("VACUUM INTO");
+    expect(src).not.toMatch(/sqlite3 "\$DB" "?'?\.backup/);
+  });
+});
+
+describe("offsite snapshot under concurrent writes (MUNIN-430)", () => {
+  it.skipIf(!hasSqlite3)("VACUUM INTO succeeds while other connections write, and the integrity check passes", async () => {
+    const scratch = makeScratch();
+    const scriptsDir = join(scratch, "scripts");
+    mkdirSync(scriptsDir, { recursive: true });
+    const snapshotScript = join(scriptsDir, "offsite-snapshot.sh");
+    writeExecutable(snapshotScript, readFileSync(join(repoRoot, "scripts", "offsite-snapshot.sh"), "utf8"));
+    // Stub the shared push so the test stays hermetic: it only records the staging contents.
+    const handoffMarker = join(scratch, "handoff-ok");
+    writeExecutable(
+      join(scriptsDir, "offsite-backup.sh"),
+      `#!/bin/bash\n[ "$(ls "$MIMIR_OFFSITE_ROOT")" = "munin.sqlite" ] && : > "${handoffMarker}"\nexit 0\n`,
+    );
+    const db = join(scratch, "data", "memory.db");
+    mkdirSync(dirname(db), { recursive: true });
+    const seed = spawnSync(
+      "sqlite3",
+      [db, "PRAGMA journal_mode=WAL; CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<20000) INSERT INTO t(v) SELECT hex(randomblob(64)) FROM c;"],
+      { encoding: "utf8" },
+    );
+    expect(seed.status).toBe(0);
+
+    const stopFile = join(scratch, "stop");
+    const spawnWriter = () => spawn(
+      "bash",
+      ["-c", `while [ ! -e "${stopFile}" ]; do sqlite3 "${db}" "PRAGMA busy_timeout=5000; INSERT INTO t(v) SELECT hex(randomblob(64)) FROM t LIMIT 200;" >/dev/null 2>&1; done`],
+      { stdio: "ignore" },
+    );
+    const writers = [spawnWriter(), spawnWriter(), spawnWriter()];
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      const result = spawnSync("bash", [snapshotScript], {
+        env: {
+          ...scriptEnv(),
+          HOME: scratch,
+          MUNIN_OFFSITE_DB: db,
+          MUNIN_OFFSITE_STAGING: join(scratch, "staging"),
+          MUNIN_OFFSITE_LOCK: join(scratch, "snapshot.lock"),
+          MIMIR_OFFSITE_LOG: join(scratch, "offsite.log"),
+          // Test hook: force 0 to reproduce the pre-fix behaviour (red run).
+          ...(process.env.MUNIN_TEST_BUSY_TIMEOUT_MS ? { MUNIN_OFFSITE_BUSY_TIMEOUT_MS: process.env.MUNIN_TEST_BUSY_TIMEOUT_MS } : {}),
+        },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      const out = `${result.stdout}\n${result.stderr}`;
+      expect(result.status, out).toBe(0);
+      expect(result.stderr).toContain("integrity_check=ok");
+      expect(existsSync(handoffMarker)).toBe(true);
+      const check = spawnSync("sqlite3", [join(scratch, "staging", "munin.sqlite"), "PRAGMA integrity_check;"], { encoding: "utf8" });
+      expect(check.stdout.trim()).toBe("ok");
+    } finally {
+      writeFileSync(stopFile, "");
+      await Promise.all(writers.map((w) => new Promise((r) => w.once("exit", r))));
+    }
+  }, 90_000);
+
+  it("sets a busy timeout on both sqlite3 calls", () => {
+    const src = readFileSync(join(repoRoot, "scripts", "offsite-snapshot.sh"), "utf8");
+    expect(src).toMatch(/"\$SQLITE" -cmd "\.timeout \$\{BUSY_TIMEOUT_MS\}" "\$DB" "VACUUM INTO/);
+    expect(src).toMatch(/"\$SQLITE" -cmd "\.timeout \$\{BUSY_TIMEOUT_MS\}" "\$SNAP"/);
   });
 });

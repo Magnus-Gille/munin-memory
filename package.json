@@ -1,6 +1,6 @@
 {
   "name": "munin-memory",
-  "version": "0.6.1",
+  "version": "0.7.3",
   "description": "MCP server providing persistent memory across conversations",
   "author": "Magnus Gille",
   "license": "MIT",
@@ -68,43 +68,51 @@
     "answer-quality:ab": "tsx benchmark/answer-quality/run.ts --ab --queries benchmark/generated/locomo.jsonl --snapshot benchmark/generated/locomo.db",
     "answer-quality:ab:locomo": "tsx benchmark/adapters/locomo/build.ts --include-adversarial && tsx benchmark/answer-quality/run.ts --ab --queries benchmark/generated/locomo.jsonl --snapshot benchmark/generated/locomo.db",
     "scorecard:smoke": "tsx benchmark/scorecard/run.ts --profile smoke",
+    "proposal-eval:smoke": "tsx benchmark/proposal-eval/run.ts",
     "scorecard:longmemeval:s": "./scripts/fetch-benchmark-data.sh longmemeval-s && MUNIN_EMBEDDINGS_ENABLED=true tsx benchmark/scorecard/run.ts --profile full",
-    "scorecard:publish": "tsx benchmark/scorecard/publish.ts"
+    "scorecard:publish": "tsx benchmark/scorecard/publish.ts",
+    "benchmark:evidence": "tsx benchmark/evidence-metric/run.ts",
+    "benchmark:evidence:prepare": "tsx benchmark/evidence-metric/prepare.ts",
+    "benchmark:evidence:check": "tsx benchmark/evidence-metric/check.ts",
+    "benchmark:evidence:gold-turns": "tsx benchmark/evidence-metric/gold-turns.ts",
+    "benchmark:evidence:message-boundaries": "tsx benchmark/evidence-metric/message-boundaries.ts"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.2.0",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@huggingface/transformers": "^4.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "better-sqlite3": "^12.11.1",
     "express": "^5.2.1",
     "sqlite-vec": "^0.1.9",
     "uuid": "^14.0.1"
   },
   "overrides": {
-    "adm-zip": "^0.6.0",
-    "body-parser": "^2.3.0",
-    "fast-uri": "^3.1.5",
-    "hono": "^4.12.34",
-    "ip-address": "^10.3.1",
-    "@hono/node-server": "^2.0.5",
+    "adm-zip": "^0.6.1",
+    "body-parser": "^2.4.0",
+    "fast-uri": "^3.1.9",
+    "hono": "^4.13.7",
+    "ip-address": "^10.7.4",
+    "@hono/node-server": "^2.1.6",
+    "minimatch": "^11.0.1",
     "protobufjs": "^7.6.5",
     "form-data": "^4.0.6",
-    "sharp": "^0.35.0"
+    "sharp": "^0.35.4",
+    "qs": "^6.17.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.1.1",
+    "@types/node": "^26.6.11",
     "@types/supertest": "^7.2.1",
     "@types/uuid": "^11.0.0",
-    "@vitest/coverage-v8": "^4.1.10",
-    "eslint": "^10.7.0",
-    "supertest": "^7.2.2",
-    "tsx": "^4.23.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.16.0",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.65.0",
-    "vitest": "^4.1.8"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   }
 }

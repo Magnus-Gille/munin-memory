@@ -1,3 +1,4 @@
+import { WRITE_REPLAY_HEADER, WRITE_REPLAY_VERSION } from "./internal/write-replay.js";
 import Database from "better-sqlite3";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -7,7 +8,7 @@ import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middlew
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
-import { createServer, IncomingMessage } from "node:http";
+import { createServer, IncomingMessage, type RequestListener, type Server as HttpServer } from "node:http";
 import {
   timingSafeEqual,
   randomUUID,
@@ -20,10 +21,12 @@ import {
   initDatabase,
   nowUTC,
   pruneExpiredQuerySnapshots,
+  pruneCodeHealthRecords,
   pruneRedactionLog,
   pruneRetrievalAnalytics,
 } from "./db.js";
-import { MCP_SERVER_INSTRUCTIONS, registerTools } from "./tools.js";
+import { buildServerInstructions, REGISTERED_TOOL_NAMES, registerTools } from "./tools.js";
+import { resolveResponseMode, resolveToolProfile } from "./surface.js";
 import { initEmbeddings, startEmbeddingWorker, stopEmbeddingWorker } from "./embeddings.js";
 import { initConsolidation, startConsolidationWorker, stopConsolidationWorker } from "./consolidation.js";
 import { getConfiguredLegacyBearerTransportType, resolveAccessContext } from "./access.js";
@@ -42,6 +45,7 @@ import {
   type RateLimitScope,
 } from "./rate-limit.js";
 import { SERVER_VERSION } from "./version.js";
+import { createAccessLogger, getAccessLogConfig, type AccessLogger } from "./access-log.js";
 import { pruneReviewProposals } from "./review-inbox.js";
 
 export {
@@ -75,6 +79,7 @@ function getRedactionLogRetentionDays(): number {
 export function runMaintenancePrune(database: Database.Database): void {
   const maintenanceNow = nowUTC();
   pruneExpiredQuerySnapshots(database, maintenanceNow);
+  pruneCodeHealthRecords(database, maintenanceNow);
   pruneRetrievalAnalytics(database, getAnalyticsRetentionDays());
   pruneRedactionLog(database, getRedactionLogRetentionDays());
   pruneReviewProposals(database, maintenanceNow);
@@ -146,6 +151,8 @@ export interface RequestLogEntry {
   authType: "bearer" | "oauth" | "none";
   clientId?: string;
   sessionId?: string;
+  /** Client-supplied correlation id (untrusted; logged only when well-formed). */
+  requestId?: string;
   status: number;
   durationMs: number;
   rateLimit?: {
@@ -156,10 +163,6 @@ export interface RequestLogEntry {
     admittedCount: number;
     throttleCount: number;
     totalThrottleCount: number;
-  };
-  diagnostics?: {
-    headers: Record<string, string | string[]>;
-    bodySnippet?: string;
   };
 }
 
@@ -190,6 +193,7 @@ export interface ConsentIdentity {
 
 let cleanupTimerId: ReturnType<typeof setInterval> | undefined;
 let activeDb: Database.Database | undefined;
+let activeHttpServer: HttpServer | undefined;
 
 export interface MaintenancePruneTimerOptions {
   intervalMs?: number;
@@ -230,7 +234,7 @@ function createMcpServer(
 ): Server {
   const server = new Server(
     { name: "munin-memory", version: SERVER_VERSION },
-    { capabilities: { tools: {} }, instructions: MCP_SERVER_INSTRUCTIONS },
+    { capabilities: { tools: {} }, instructions: buildServerInstructions(resolveToolProfile(REGISTERED_TOOL_NAMES)) },
   );
   registerTools(server, database, sessionId, accessContext, runtimeConfig, undefined, reviewSessionIdOverride);
   return server;
@@ -358,7 +362,7 @@ export function validateConsentAuthConfig(config: ConsentAuthConfig, issuer: URL
   return null;
 }
 
-export function isTrustedConsentRequest(req: Request, config: ConsentAuthConfig): boolean {
+export function isTrustedConsentRequest(req: Request, config: ConsentAuthConfig, issuer: URL): boolean {
   if (
     config.trustedHeaderName &&
     config.trustedHeaderValue &&
@@ -367,45 +371,33 @@ export function isTrustedConsentRequest(req: Request, config: ConsentAuthConfig)
     return true;
   }
 
-  // If identity header is configured, check if the email matches any active principal
-  if (config.identityHeaderName) {
-    const email = req.get(config.identityHeaderName);
-    if (email) return true; // Gate passes — identity will be resolved in the handler
-  }
-
-  if (!config.allowLocalhost) {
-    return false;
-  }
-
-  return isLoopbackAddress(req.socket.remoteAddress);
+  // A user identity claim never proves that the request passed through the trusted proxy.
+  // Loopback is a development exception only for local issuers; a local reverse proxy
+  // can make public requests appear loopback at the socket boundary.
+  return isLocalHostname(issuer.hostname) &&
+    config.allowLocalhost &&
+    isLoopbackAddress(req.socket.remoteAddress);
 }
 
 /**
  * Resolve the identity of the user making a consent request.
  * Returns null if identity cannot be determined (fail-closed).
  *
- * Resolution order:
- * 1. Owner env var fallback (MUNIN_OAUTH_TRUSTED_USER_VALUE match)
- * 2. Identity header → DB lookup by email
- * 3. Localhost → owner
+ * A valid proxy gate is required first. With an identity header configured,
+ * resolve exactly one active principal from its email; otherwise a matching
+ * trusted-user value or explicit local-development request resolves to owner.
  */
 export function resolveConsentIdentity(
   req: Request,
   config: ConsentAuthConfig,
   db: Database.Database,
+  issuer: URL,
 ): ConsentIdentity | null {
-  // 1. Check owner env var (gate header match = owner)
-  if (
-    config.trustedHeaderName &&
-    config.trustedHeaderValue
-  ) {
-    const headerValue = req.get(config.trustedHeaderName) ?? "";
-    if (safeStringEqual(headerValue, config.trustedHeaderValue)) {
-      return { email: config.trustedHeaderValue, principalId: "owner", isOwner: true };
-    }
-  }
+  if (!isTrustedConsentRequest(req, config, issuer)) return null;
 
-  // 2. Identity header → DB lookup
+  // When an identity header is configured, it must resolve to exactly one active
+  // principal. The trusted header is only a proxy gate and must not become an
+  // owner fallback when the identity claim is absent or invalid.
   if (config.identityHeaderName) {
     const email = req.get(config.identityHeaderName)?.trim();
     if (email) {
@@ -430,12 +422,29 @@ export function resolveConsentIdentity(
         console.error(`resolveConsentIdentity: multiple principals match email "${emailLower}" — failing closed`);
         return null;
       }
-      // No match — fall through (may still match localhost)
+      // No match — fail closed; do not fall through to owner/localhost.
+      return null;
+    }
+    return null;
+  }
+
+  // Without a separate identity header, the matching trusted-user value is the
+  // configured owner identity. This preserves owner-only consent deployments.
+  if (config.trustedHeaderName && config.trustedHeaderValue) {
+    const headerValue = req.get(config.trustedHeaderName) ?? "";
+    if (safeStringEqual(headerValue, config.trustedHeaderValue)) {
+      return { email: config.trustedHeaderValue, principalId: "owner", isOwner: true };
     }
   }
 
-  // 3. Localhost fallback → owner
-  if (config.allowLocalhost && isLoopbackAddress(req.socket.remoteAddress)) {
+  // Local development owner fallback is available only without identity mapping,
+  // and only when the issuer itself is local and the direct peer is loopback.
+  if (
+    !config.identityHeaderName &&
+    isLocalHostname(issuer.hostname) &&
+    config.allowLocalhost &&
+    isLoopbackAddress(req.socket.remoteAddress)
+  ) {
     return { email: "localhost", principalId: "owner", isOwner: true };
   }
 
@@ -478,8 +487,22 @@ export function extractToolName(body: unknown): string | undefined {
   return getToolFromMessage(body);
 }
 
+let defaultAccessLogger: AccessLogger | undefined;
+
+function getDefaultAccessLogger(): AccessLogger {
+  defaultAccessLogger ??= createAccessLogger({
+    ...getAccessLogConfig(),
+    write: (line) => console.error(line),
+  });
+  return defaultAccessLogger;
+}
+
 function logRequest(entry: RequestLogEntry): void {
-  console.error(JSON.stringify(entry));
+  getDefaultAccessLogger().log(entry);
+}
+
+function stopDefaultAccessLog(): void {
+  defaultAccessLogger?.stop();
 }
 
 export function getRequestAuthLogContext(auth: AuthInfo | undefined): Pick<RequestLogEntry, "authType" | "clientId"> {
@@ -514,6 +537,15 @@ function getSessionHeader(req: Request): string | undefined {
     return header[0];
   }
   return header;
+}
+
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** Return the X-Munin-Request-Id header only when it is a well-formed token. */
+export function getRequestIdHeader(req: Request): string | undefined {
+  const header = req.headers["x-munin-request-id"];
+  const value = Array.isArray(header) ? header[0] : header;
+  return value !== undefined && REQUEST_ID_PATTERN.test(value) ? value : undefined;
 }
 
 function getClientRateLimitHeader(req: Request): string | undefined {
@@ -637,52 +669,20 @@ function resolveReviewRun(
   };
 }
 
-const REDACTED_HEADER_KEYS = new Set([
-  "authorization",
-  "cookie",
-  "proxy-authorization",
-  "cf-access-client-secret",
-  "x-api-key",
-]);
-
-const DIAGNOSTIC_BODY_SNIPPET_LIMIT = 500;
-
-function redactHeaders(headers: Request["headers"]): Record<string, string | string[]> {
-  const out: Record<string, string | string[]> = {};
-  for (const [key, value] of Object.entries(headers)) {
-    if (value === undefined) continue;
-    out[key] = REDACTED_HEADER_KEYS.has(key.toLowerCase()) ? "[REDACTED]" : value;
-  }
-  return out;
-}
-
-function buildBodySnippet(body: unknown): string | undefined {
-  if (body === undefined) return undefined;
-  try {
-    const serialized = typeof body === "string" ? body : JSON.stringify(body);
-    if (!serialized) return undefined;
-    return serialized.length > DIAGNOSTIC_BODY_SNIPPET_LIMIT
-      ? serialized.slice(0, DIAGNOSTIC_BODY_SNIPPET_LIMIT) + "...[truncated]"
-      : serialized;
-  } catch {
-    return undefined;
-  }
-}
-
 function attachRequestLogger(
   req: Request,
   res: Response,
   requestLogger: (entry: RequestLogEntry) => void,
 ): {
-  setBody: (body: unknown) => void;
+  setRequestMetadata: (body: unknown) => void;
   setRateLimit: (rateLimit: NonNullable<RequestLogEntry["rateLimit"]>) => void;
 } {
   const startTime = Date.now();
   const sessionId = getSessionHeader(req);
+  const requestId = getRequestIdHeader(req);
   const authContext = getRequestAuthLogContext(req.auth);
   let rpcMethod: string | undefined;
   let toolName: string | undefined;
-  let body: unknown;
   let rateLimit: RequestLogEntry["rateLimit"];
 
   res.on("finish", () => {
@@ -694,22 +694,16 @@ function attachRequestLogger(
       toolName,
       ...authContext,
       sessionId,
+      requestId,
       status: res.statusCode,
       durationMs: Date.now() - startTime,
       rateLimit,
     };
-    if (res.statusCode >= 400 && req.path === "/mcp") {
-      entry.diagnostics = {
-        headers: redactHeaders(req.headers),
-        bodySnippet: buildBodySnippet(body),
-      };
-    }
     requestLogger(entry);
   });
 
   return {
-    setBody(nextBody: unknown) {
-      body = nextBody;
+    setRequestMetadata(nextBody: unknown) {
       rpcMethod = extractMethod(nextBody);
       toolName = extractToolName(nextBody);
     },
@@ -818,35 +812,35 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
     res.json(HEIMDALL_DESCRIPTOR);
   });
 
-  // OAuth consent must be protected by a trusted user signal.
-  // For GET /authorize, also resolve identity and pass to OAuth provider.
+  // OAuth consent must pass the proxy gate and resolve one authorized identity.
+  // For GET and POST /authorize, bind that identity to the pending authorization.
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (req.path !== "/authorize" && req.path !== "/authorize/approve") {
+    // Express route matching is case-insensitive and permits a trailing slash by
+    // default, so normalize those forms before deciding whether consent auth applies.
+    const consentPath = req.path.toLowerCase().replace(/\/+$/, "");
+    if (consentPath !== "/authorize" && consentPath !== "/authorize/approve") {
       next();
       return;
     }
 
-    if (!isTrustedConsentRequest(req, consentAuth)) {
+    if (!isTrustedConsentRequest(req, consentAuth, issuer)) {
       res.status(403).json({
         error: "Forbidden: OAuth consent requires trusted user authentication",
       });
       return;
     }
 
-    // Resolve identity for GET /authorize — pass to OAuth provider so
-    // authorize() can bind it to the pending auth
-    if (req.method === "GET" && req.path === "/authorize") {
-      const identity = resolveConsentIdentity(req, consentAuth, database);
-      if (identity) {
-        oauthProvider.setLastResolvedIdentity({
-          email: identity.email,
-          principalId: identity.principalId,
-        });
-      } else {
-        // Identity resolution failed but gate passed — proceed as owner fallback
-        oauthProvider.setLastResolvedIdentity(undefined);
-      }
+    const identity = resolveConsentIdentity(req, consentAuth, database, issuer);
+    if (!identity) {
+      res.status(403).json({
+        error: "Forbidden: OAuth consent requires a valid user identity",
+      });
+      return;
     }
+
+    // Per-request binding: provider.authorize() reads this from res.locals to bind
+    // the identity to the pending auth. Never share it through provider state.
+    res.locals.consentIdentity = identity;
 
     next();
   });
@@ -891,8 +885,9 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
         return;
       }
 
-      // TOCTOU protection: re-resolve identity on POST and verify it matches GET
-      const identity = resolveConsentIdentity(req, consentAuth, database);
+      // TOCTOU protection: re-resolve after the approval body has been parsed,
+      // so principal changes during body receipt cannot reuse middleware's snapshot.
+      const identity = resolveConsentIdentity(req, consentAuth, database, issuer);
       if (!identity) {
         oauthProvider.denyAuthorization(pending, res);
         return;
@@ -979,11 +974,12 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
     }
     const body = result.body;
 
-    requestLog.setBody(body);
+    requestLog.setRequestMetadata(body);
 
     // Stateless mode requires a fresh transport per request to avoid message ID collisions.
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
+      enableJsonResponse: true,
     });
     const authInfo = req.auth as ExtendedAuthInfo | undefined;
     const accessContext = resolveAccessContext(
@@ -1023,6 +1019,7 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
     );
 
     try {
+      res.setHeader(WRITE_REPLAY_HEADER, WRITE_REPLAY_VERSION);
       await mcpServer.connect(transport);
       await transport.handleRequest(req, res, body);
     } catch (error) {
@@ -1045,6 +1042,23 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
   return { app, oauthProvider };
 }
 
+// cloudflared keeps idle origin connections for 90 s by default. If Node closes
+// them first (its default is 5 s), the proxy can reuse a socket the origin is
+// tearing down and the request is reset; non-idempotent POSTs such as OAuth
+// /register then fail outright (#404). Stay idle longer than the proxy.
+export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 95_000;
+
+export function createHttpServer(listener: RequestListener): HttpServer {
+  const httpServer = createServer(listener);
+
+  // Server timeouts
+  httpServer.requestTimeout = 30_000;
+  httpServer.headersTimeout = 10_000;
+  httpServer.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
+
+  return httpServer;
+}
+
 async function startHttp(database: Database.Database) {
   if (!hasHttpBearerCredential()) {
     console.error(getHttpCredentialErrorMessage());
@@ -1062,11 +1076,8 @@ async function startHttp(database: Database.Database) {
     httpPort,
   });
 
-  const httpServer = createServer(app);
-
-  // Server timeouts
-  httpServer.requestTimeout = 30_000;
-  httpServer.headersTimeout = 10_000;
+  const httpServer = createHttpServer(app);
+  activeHttpServer = httpServer;
 
   cleanupTimerId = startMaintenancePruneTimer(database, {
     additionalCleanup: () => oauthProvider.cleanupExpired(),
@@ -1115,6 +1126,19 @@ async function main() {
     process.exit(1);
   }
 
+  // Fail closed on a mistyped tool profile or response mode (MUNIN-434)
+  // instead of serving a surface the operator did not ask for.
+  try {
+    const profile = resolveToolProfile(REGISTERED_TOOL_NAMES);
+    const mode = resolveResponseMode();
+    if (profile.name !== "full" || mode !== "full") {
+      console.error(`Tool profile: ${profile.name}${profile.tools ? ` (${profile.tools.size} tools)` : ""}; response mode: ${mode}`);
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+
   const database = initDatabase(process.env.MUNIN_MEMORY_DB_PATH);
   activeDb = database;
 
@@ -1146,24 +1170,159 @@ async function main() {
   }
 }
 
-// Graceful shutdown
-async function shutdown() {
+// --- Graceful shutdown ---
+
+// How long shutdown waits for in-flight HTTP requests to finish before it
+// force-closes their sockets. Bounded so a stuck request cannot block a deploy
+// restart indefinitely.
+//
+// Worst case total = SHUTDOWN_DRAIN_TIMEOUT_MS + SHUTDOWN_WORKER_STOP_TIMEOUT_MS
+// = 30 s plus DB close, which stays well under systemd's default 90 s stop
+// timeout (after which SIGKILL would cut shutdown short).
+export const SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000;
+
+// How long shutdown waits, in total, for both worker stops. A stop awaits its
+// in-flight batch, and a consolidation batch can sit in an LLM fetch that has no
+// timeout of its own, so the wait must be bounded here. On expiry the still-pending
+// stop(s) are logged, the exit code becomes 1, and shutdown proceeds to close
+// the DB (the in-flight batch is then abandoned and dies with the process).
+export const SHUTDOWN_WORKER_STOP_TIMEOUT_MS = 20_000;
+
+export interface ShutdownDeps {
+  /** HTTP transport only; undefined for stdio. */
+  httpServer?: HttpServer;
+  stopEmbeddingWorker: () => Promise<void>;
+  stopConsolidationWorker: () => Promise<void>;
+  closeDatabase: () => void;
+  exit: (code: number) => void;
+  log?: (message: string, err?: unknown) => void;
+  /** Exit code to use when every step succeeds (1 on the fatal startup path). */
+  exitCode?: number;
+  drainTimeoutMs?: number;
+  /** Combined bound for both worker stops. */
+  workerStopTimeoutMs?: number;
+  /** Flush the access log; runs after HTTP drain and before the DB closes. */
+  stopAccessLog?: () => void;
+}
+
+/**
+ * Stop accepting connections, drain in-flight HTTP requests (bounded), stop both
+ * background workers independently, close the database, then exit. Order matters:
+ * requests may still write to the DB, so it closes only after they have drained,
+ * and a failing worker stop must not prevent the other stop or the DB close.
+ */
+export async function runGracefulShutdown(deps: ShutdownDeps): Promise<void> {
+  const log = deps.log ?? ((message: string, err?: unknown) => console.error(message, err ?? ""));
+  let exitCode = deps.exitCode ?? 0;
+
+  if (deps.httpServer) {
+    try {
+      await drainHttpServer(deps.httpServer, deps.drainTimeoutMs ?? SHUTDOWN_DRAIN_TIMEOUT_MS, log);
+    } catch (err) {
+      log("Error closing HTTP server during shutdown:", err);
+      exitCode = 1;
+    }
+  }
+
+  if (deps.stopAccessLog) {
+    try {
+      deps.stopAccessLog();
+    } catch (err) {
+      log("Error flushing access log during shutdown:", err);
+      exitCode = 1;
+    }
+  }
+
+  const stopTimeoutMs = deps.workerStopTimeoutMs ?? SHUTDOWN_WORKER_STOP_TIMEOUT_MS;
+  const stopNames = ["embedding", "consolidation"];
+  const settled = [false, false];
+  const stopResults = [deps.stopEmbeddingWorker, deps.stopConsolidationWorker].map((stop, i) =>
+    // Run each stop in its own async wrapper so a synchronous throw is also
+    // reported as a rejection of that worker only.
+    (async () => stop())().then(
+      () => { settled[i] = true; },
+      (err: unknown) => {
+        settled[i] = true;
+        // A worker stop can reject (in-flight DB/write/embedding errors). Don't let
+        // that skip the other worker or the DB close.
+        log(`Error stopping ${stopNames[i]} worker during shutdown:`, err);
+        exitCode = 1;
+      },
+    ),
+  );
+  let stopTimer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = await Promise.race([
+    Promise.all(stopResults).then(() => false),
+    new Promise<boolean>((resolve) => {
+      stopTimer = setTimeout(() => resolve(true), stopTimeoutMs);
+    }),
+  ]);
+  clearTimeout(stopTimer);
+  if (timedOut) {
+    const pending = stopNames.filter((_, i) => !settled[i]).join(", ");
+    log(`Worker stop still pending after ${stopTimeoutMs} ms (${pending}); closing the database anyway`);
+    exitCode = 1;
+  }
+
+  try {
+    deps.closeDatabase();
+  } catch (err) {
+    log("Error closing database during shutdown:", err);
+    exitCode = 1;
+  }
+  deps.exit(exitCode);
+}
+
+function drainHttpServer(
+  httpServer: HttpServer,
+  timeoutMs: number,
+  log: (message: string, err?: unknown) => void,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let sweep: ReturnType<typeof setInterval> | undefined;
+    const finish = (err?: Error | null) => {
+      clearTimeout(timer);
+      clearInterval(sweep);
+      // Closing a server that never started listening is not a shutdown failure.
+      if (err && (err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(err);
+      else resolve();
+    };
+
+    // Stop accepting new connections; the callback fires once every open
+    // connection has ended.
+    httpServer.close(finish);
+    httpServer.closeIdleConnections();
+    // Defensive: a keep-alive connection that goes idle when its last response
+    // finishes must not hold close() open for the whole keep-alive window.
+    sweep = setInterval(() => httpServer.closeIdleConnections(), 100);
+    timer = setTimeout(() => {
+      log(`HTTP requests still in flight after ${timeoutMs} ms; closing their connections`);
+      httpServer.closeAllConnections();
+    }, timeoutMs);
+  });
+}
+
+let shutdownStarted = false;
+
+function shutdown(exitCode = 0): Promise<void> {
+  if (shutdownStarted) return Promise.resolve();
+  shutdownStarted = true;
   stopMaintenancePruneTimer(cleanupTimerId);
   cleanupTimerId = undefined;
-  let exitCode = 0;
-  try {
-    await stopEmbeddingWorker();
-    await stopConsolidationWorker();
-  } catch (err) {
-    // A worker stop can reject (in-flight DB/write/embedding errors). Don't let
-    // that drop the rest of shutdown — the finally still closes the DB and exits.
-    console.error("Error stopping workers during shutdown:", err);
-    exitCode = 1;
-  } finally {
-    activeDb?.close();
-    activeDb = undefined;
-    process.exit(exitCode);
-  }
+  return runGracefulShutdown({
+    httpServer: activeHttpServer,
+    stopAccessLog: stopDefaultAccessLog,
+    stopEmbeddingWorker,
+    stopConsolidationWorker,
+    closeDatabase: () => {
+      const database = activeDb;
+      activeDb = undefined;
+      database?.close();
+    },
+    exit: (code) => process.exit(code),
+    exitCode,
+  });
 }
 
 const isMainModule =
@@ -1176,12 +1335,6 @@ if (isMainModule) {
 
   main().catch(async (err) => {
     console.error("Fatal error:", err);
-    stopMaintenancePruneTimer(cleanupTimerId);
-    cleanupTimerId = undefined;
-    await stopEmbeddingWorker();
-    await stopConsolidationWorker();
-    activeDb?.close();
-    activeDb = undefined;
-    process.exit(1);
+    await shutdown(1);
   });
 }

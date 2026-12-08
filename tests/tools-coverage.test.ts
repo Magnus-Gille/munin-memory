@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import Database from "better-sqlite3";
 import { unlinkSync, existsSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -16,9 +16,13 @@ import {
   resetCircuitBreaker,
   embeddingToBuffer,
   getActiveEmbeddingModel,
+  getActiveEmbeddingIdentity,
 } from "../src/embeddings.js";
+import { createTestStorage } from "./helpers/test-storage.js";
 
-const TEST_DB_PATH = "/tmp/munin-memory-tools-coverage-test.db";
+const TEST_STORAGE = createTestStorage("tools-coverage");
+const TEST_DB_PATH = TEST_STORAGE.path;
+const PROBE_STORAGE = createTestStorage("tools-coverage-probe");
 const EMBEDDING_DIM = 384;
 
 function cleanupTestDb() {
@@ -30,17 +34,17 @@ function cleanupTestDb() {
 
 // Probe vec availability at module load time (before any tests run);
 // skipIf evaluates at suite collection time, before beforeEach.
-const PROBE_DB_PATH = "/tmp/munin-memory-tools-coverage-probe.db";
-const probeDb = initDatabase(PROBE_DB_PATH);
+const probeDb = initDatabase(PROBE_STORAGE.path);
 const vecAvailable = vecLoaded();
 probeDb.close();
-for (const suffix of ["", "-wal", "-shm"]) {
-  const p = PROBE_DB_PATH + suffix;
-  if (existsSync(p)) unlinkSync(p);
-}
 
 let db: Database.Database;
 let server: Server;
+
+afterAll(() => {
+  TEST_STORAGE.cleanup();
+  PROBE_STORAGE.cleanup();
+});
 
 async function callTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
   const handler = (server as unknown as { _requestHandlers: Map<string, Function> })._requestHandlers?.get("tools/call");
@@ -124,6 +128,12 @@ function makeEmbedding(seed: number): Float32Array {
     for (let i = 0; i < EMBEDDING_DIM; i++) arr[i] /= norm;
   }
   return arr;
+}
+
+function activeEmbeddingIdentity(): string {
+  const identity = getActiveEmbeddingIdentity();
+  if (identity === null) throw new Error("Test extractor must have an active embedding identity");
+  return identity;
 }
 
 function mockExtractor(text: string, _options: { pooling: string; normalize: boolean }) {
@@ -778,7 +788,7 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
       validUntil,
     );
     if (!created.id) throw new Error(`Failed to seed ${prefix}/${index}`);
-    storeEmbedding(db, created.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel());
+    storeEmbedding(db, created.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
     return created.id;
   }
 
@@ -792,7 +802,7 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
         tags: ["active", `topic:${prefix}`],
       }));
       ids.push(created.id);
-      storeEmbedding(db, created.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel());
+      storeEmbedding(db, created.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
     }
     return ids;
   }
@@ -813,8 +823,8 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
       content: "The dog dug in the garden",
     }));
     dogId = dog.id;
-    storeEmbedding(db, catId, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel());
-    storeEmbedding(db, dogId, embeddingToBuffer(makeEmbedding(2)), getActiveEmbeddingModel());
+    storeEmbedding(db, catId, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
+    storeEmbedding(db, dogId, embeddingToBuffer(makeEmbedding(2)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
   });
 
   afterEach(() => {
@@ -848,6 +858,45 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
     const withHybrid = res.results.find((r: ToolResponse) => r.match?.hybrid_score !== undefined);
     expect(withHybrid).toBeDefined();
     expect(res.search_meta).toBeDefined();
+  });
+
+  it("filters wrong and legacy identities before semantic limit while retaining compatible and lexical matches", async () => {
+    const namespace = "projects/identity-filter";
+    const activeIdentity = activeEmbeddingIdentity();
+    const wrongIdentity = JSON.stringify({ revision: "wrong-revision" });
+    const wrong = writeState(db, namespace, "wrong", "synthetic wrong identity", []).id;
+    const legacy = writeState(db, namespace, "legacy", "synthetic legacy identity", []).id;
+    const compatible = writeState(db, namespace, "compatible", "synthetic compatible identity", []).id;
+    storeEmbedding(db, wrong, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), wrongIdentity);
+    storeEmbedding(db, legacy, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel());
+    storeEmbedding(db, compatible, embeddingToBuffer(makeEmbedding(2)), getActiveEmbeddingModel(), activeIdentity);
+
+    const semantic = parseToolResponse(await callTool("memory_query", {
+      query: "cat",
+      search_mode: "semantic",
+      namespace,
+      limit: 1,
+    }));
+    expect(semantic.ok).toBe(true);
+    expect(semantic.total).toBe(1);
+    expect(semantic.results.map((result: ToolResponse) => result.id)).toEqual([compatible]);
+
+    const health = parseToolResponse(await callTool("memory_health"));
+    expect(health.sections.embedding).toMatchObject({
+      identity: activeIdentity,
+      compatible_generated: 3,
+      reembedding_backlog: 2,
+    });
+
+    const lexicalOnly = writeState(db, namespace, "lexical-only", "needle lexical fallback", []).id;
+    const hybrid = parseToolResponse(await callTool("memory_query", {
+      query: "needle",
+      search_mode: "hybrid",
+      namespace,
+      limit: 1,
+    }));
+    expect(hybrid.ok).toBe(true);
+    expect(hybrid.results.map((result: ToolResponse) => result.id)).toContain(lexicalOnly);
   });
 
   it("pages deterministic semantic results beyond 50 per page", async () => {
@@ -899,33 +948,85 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
     expect(new Set([...first.results, ...second.results].map((result: ToolResponse) => result.id)).size).toBe(55);
   });
 
-  it("fails safely when exact semantic paging would exceed the bounded internal probe", async () => {
-    await seedPagedSemanticCorpus("semantic-bound", 501);
+  for (const searchMode of ["semantic", "hybrid"] as const) {
+    it(`keeps the best 500 ${searchMode} candidates and flags truncation on every page`, async () => {
+      for (let i = 0; i < 505; i++) seedEmbeddedState(`${searchMode}-bound`, i);
 
-    const res = parseToolResponse(await callTool("memory_query", {
-      query: "cat",
-      search_mode: "semantic",
-      namespace: "projects/semantic-bound",
-      limit: 50,
-    }));
+      const pages: ToolResponse[] = [];
+      let page = parseToolResponse(await callTool("memory_query", {
+        query: "cat",
+        search_mode: searchMode,
+        namespace: `projects/${searchMode}-bound`,
+        explain: true,
+        limit: 50,
+      }));
+      pages.push(page);
+      while (page.has_more) {
+        page = parseToolResponse(await callTool("memory_query", { cursor: page.next_cursor, limit: 50 }));
+        pages.push(page);
+      }
 
-    expect(res.ok).toBe(false);
-    expect(res.error).toBe("query_bound_exceeded");
-  });
+      expect(pages[0].ok).toBe(true);
+      expect(pages[0].total_matched).toBe(500);
+      expect(pages).toHaveLength(10);
+      const ids = pages.flatMap((entry) => entry.results.map((result: ToolResponse) => result.id));
+      expect(ids).toHaveLength(500);
+      expect(new Set(ids).size).toBe(500);
+      for (const entry of pages) {
+        expect(entry.retrieval.candidates_truncated).toBe(true);
+        expect(entry.retrieval.candidate_cap).toBe(500);
+      }
+      // Everything after the 50-entry rerank window keeps retrieval (relevance) order.
+      const tailRanks = pages.slice(1).flatMap((entry) => entry.results.map((result: ToolResponse) => (
+        searchMode === "semantic" ? result.match.semantic_rank : result.match.hybrid_score
+      )));
+      expect(tailRanks).toHaveLength(450);
+      for (let i = 1; i < tailRanks.length; i++) {
+        if (searchMode === "semantic") expect(tailRanks[i]).toBeGreaterThan(tailRanks[i - 1]);
+        else expect(tailRanks[i]).toBeLessThanOrEqual(tailRanks[i - 1]);
+      }
+    }, 60_000);
+  }
 
-  it("fails safely when exact hybrid paging would exceed the bounded internal probe", async () => {
-    await seedPagedSemanticCorpus("hybrid-bound", 501);
+  it("truncates a hybrid candidate set that only exceeds 500 once the two legs are fused", async () => {
+    // 300 lexical-only matches (no embedding) plus 300 semantic-only neighbours
+    // (identical vector, no lexical match): each leg stays under 500, the union
+    // does not.
+    for (let i = 0; i < 300; i++) {
+      writeState(db, `projects/fusion-lex/item-${String(i).padStart(3, "0")}`, "status", `cat lexical only ${i}`, ["active"]);
+      const sem = writeState(db, `projects/fusion-sem/item-${String(i).padStart(3, "0")}`, "status", `nearest neighbour ${i}`, ["active"]);
+      storeEmbedding(db, sem.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
+    }
 
-    const res = parseToolResponse(await callTool("memory_query", {
+    const pages: ToolResponse[] = [];
+    let page = parseToolResponse(await callTool("memory_query", {
       query: "cat",
       search_mode: "hybrid",
-      namespace: "projects/hybrid-bound",
+      explain: true,
       limit: 50,
     }));
+    pages.push(page);
+    while (page.has_more) {
+      page = parseToolResponse(await callTool("memory_query", { cursor: page.next_cursor, limit: 50 }));
+      pages.push(page);
+    }
 
-    expect(res.ok).toBe(false);
-    expect(res.error).toBe("query_bound_exceeded");
-  });
+    expect(pages[0].ok).toBe(true);
+    expect(pages[0].total_matched).toBe(500);
+    // Both legs contribute to the kept 500 (the seeded cat/dog fixtures are the only overlap).
+    expect(pages[0].search_meta.fts5_matches).toBeGreaterThan(0);
+    expect(pages[0].search_meta.semantic_matches).toBeGreaterThan(0);
+    expect(
+      pages[0].search_meta.fts5_matches + pages[0].search_meta.semantic_matches - pages[0].search_meta.both_matches,
+    ).toBe(500);
+    const ids = pages.flatMap((entry) => entry.results.map((result: ToolResponse) => result.id));
+    expect(ids).toHaveLength(500);
+    expect(new Set(ids).size).toBe(500);
+    for (const entry of pages) {
+      expect(entry.retrieval.candidates_truncated).toBe(true);
+      expect(entry.retrieval.candidate_cap).toBe(500);
+    }
+  }, 60_000);
 
   it("excludes more than 500 expired semantic and hybrid candidates before enforcing the bound", async () => {
     for (let i = 0; i < 501; i += 1) {
@@ -983,7 +1084,7 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
       content: "cat semantic paging corpus semantic-gap missing",
       tags: ["active", "topic:semantic-gap"],
     }));
-    storeEmbedding(db, indexed.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel());
+    storeEmbedding(db, indexed.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
 
     const res = parseToolResponse(await callTool("memory_query", {
       query: "cat",
@@ -1455,6 +1556,20 @@ describe("memory_extract edges", () => {
     expect(res.candidate_namespaces).toEqual(
       expect.arrayContaining(["projects/gamma-one", "projects/gamma-two"]),
     );
+  });
+
+  it("returns only the exact writable namespace_hint, without unrelated inferred candidates (MUNIN-278 item 5)", async () => {
+    await callTool("memory_update_status", {
+      namespace: "projects/gamma-one",
+      phase: "Gamma rollout phase one",
+      lifecycle: "active",
+    });
+    const res = parseToolResponse(await callTool("memory_extract", {
+      conversation_text: "Working on the gamma rollout today. Decided to stage it gradually.",
+      namespace_hint: "testing/sandbox-gamma",
+    }));
+    expect(res.ok).toBe(true);
+    expect(res.candidate_namespaces).toEqual(["testing/sandbox-gamma"]);
   });
 
   it("dedupes extracted lines that already exist in related context", async () => {

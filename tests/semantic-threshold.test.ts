@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import Database from "better-sqlite3";
 import { unlinkSync, existsSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -15,10 +15,14 @@ import {
   _setExtractorForTesting,
   resetCircuitBreaker,
   getActiveEmbeddingModel,
+  getActiveEmbeddingIdentity,
 } from "../src/embeddings.js";
 import { registerTools } from "../src/tools.js";
+import { createTestStorage } from "./helpers/test-storage.js";
 
-const TEST_DB_PATH = "/tmp/munin-memory-semantic-threshold-test.db";
+const TEST_STORAGE = createTestStorage("semantic-threshold");
+const TEST_DB_PATH = TEST_STORAGE.path;
+const PROBE_STORAGE = createTestStorage("semantic-threshold-probe");
 const EMBEDDING_DIM = 384;
 
 function cleanupTestDb() {
@@ -49,14 +53,10 @@ function mockExtractor(text: string) {
   return Promise.resolve({ data: makeEmbedding(42) });
 }
 
-const probeDb = initDatabase("/tmp/munin-memory-semantic-threshold-probe.db");
+const probeDb = initDatabase(PROBE_STORAGE.path);
 const vecAvailable = vecLoaded();
 probeDb.close();
 cleanupTestDb();
-for (const suffix of ["", "-wal", "-shm"]) {
-  const p = "/tmp/munin-memory-semantic-threshold-probe.db" + suffix;
-  if (existsSync(p)) unlinkSync(p);
-}
 
 let db: Database.Database;
 let server: Server;
@@ -88,9 +88,16 @@ afterEach(() => {
   cleanupTestDb();
 });
 
+afterAll(() => {
+  TEST_STORAGE.cleanup();
+  PROBE_STORAGE.cleanup();
+});
+
 function seedEntry(namespace: string, key: string, content: string, seed: number, tags: string[] = []) {
   const { id } = writeState(db, namespace, key, content, tags);
-  storeEmbedding(db, id, embeddingToBuffer(makeEmbedding(seed)), getActiveEmbeddingModel());
+  const identity = getActiveEmbeddingIdentity();
+  if (identity === null) throw new Error("Test extractor must have an active embedding identity");
+  storeEmbedding(db, id, embeddingToBuffer(makeEmbedding(seed)), getActiveEmbeddingModel(), identity);
   db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id = ?").run(id);
   return id;
 }

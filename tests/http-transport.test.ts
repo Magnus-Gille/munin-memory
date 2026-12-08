@@ -1,21 +1,27 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { existsSync, unlinkSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import supertest from "supertest";
+import type { Request } from "express";
 import { initDatabase } from "../src/db.js";
 import {
   createHttpApp,
   getRequestAuthLogContext,
+  getRequestIdHeader,
   type RequestLogEntry,
 } from "../src/index.js";
 import { MCP_SERVER_INSTRUCTIONS } from "../src/tools.js";
+import { createTestStorage } from "./helpers/test-storage.js";
 
-const TEST_DB_PATH = "/tmp/munin-memory-http-transport-test.db";
+const TEST_STORAGE = createTestStorage("http-transport");
+const TEST_DB_PATH = TEST_STORAGE.path;
 const LEGACY_API_KEY = "http-transport-test-api-key";
 const DPA_API_KEY = "http-transport-test-dpa-api-key";
 const CONSUMER_API_KEY = "http-transport-test-consumer-api-key";
 const ISSUER_URL = "https://test.example.com";
+
+afterAll(TEST_STORAGE.cleanup);
 
 function cleanupTestDb() {
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -523,7 +529,11 @@ describe("stateless HTTP transport", () => {
     ]);
   });
 
-  it("attaches diagnostics (redacted headers + body snippet) to 4xx /mcp logs", async () => {
+  it("keeps failed request logs to structured metadata without request bodies or arbitrary headers", async () => {
+    const bodyCanary = "synthetic-nested-body-canary";
+    const bodyPayload = `${bodyCanary}-${"x".repeat(700)}`;
+    const headerCanary = "synthetic-unknown-header-canary";
+    const requestId = "0b9f3c1e-6d2a-4f7e-9a51-2c8d7e4b1a36";
     const response = await supertest(app)
       .post("/mcp")
       .set({
@@ -533,27 +543,39 @@ describe("stateless HTTP transport", () => {
         "Content-Type": "application/json",
         "mcp-protocol-version": "2099-01-01",
         Cookie: "session=supersecret",
+        "X-Debug-Canary": headerCanary,
+        "X-Munin-Request-Id": requestId,
       })
       .send({
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "memory_list", arguments: {} },
+        params: { name: "memory_list", arguments: { nested: { value: bodyPayload } } },
       });
 
     expect(response.status).toBe(400);
 
     const entry = requestLogs.at(-1);
-    expect(entry?.status).toBe(400);
-    expect(entry?.path).toBe("/mcp");
-    expect(entry?.diagnostics).toBeDefined();
-    expect(entry?.diagnostics?.headers.authorization).toBe("[REDACTED]");
-    expect(entry?.diagnostics?.headers.cookie).toBe("[REDACTED]");
-    expect(entry?.diagnostics?.headers["mcp-protocol-version"]).toBe("2099-01-01");
-    expect(entry?.diagnostics?.bodySnippet).toContain("tools/call");
+    expect(entry).toMatchObject({
+      method: "POST",
+      path: "/mcp",
+      rpcMethod: "tools/call",
+      toolName: "memory_list",
+      authType: "bearer",
+      clientId: "legacy",
+      requestId,
+      status: 400,
+    });
+    expect(entry?.durationMs).toEqual(expect.any(Number));
+    expect(entry).not.toHaveProperty("diagnostics");
+    const capturedLog = JSON.stringify(entry);
+    expect(capturedLog).not.toContain(bodyCanary);
+    expect(capturedLog).not.toContain(headerCanary);
+    expect(capturedLog).not.toContain("mcp-protocol-version");
+    expect(capturedLog).not.toContain("session=supersecret");
   });
 
-  it("omits diagnostics on 2xx /mcp logs", async () => {
+  it("logs structured attribution for successful /mcp requests", async () => {
     await supertest(app)
       .post("/mcp")
       .set(jsonRpcHeaders())
@@ -565,7 +587,42 @@ describe("stateless HTTP transport", () => {
       })
       .expect(200);
 
-    expect(requestLogs.at(-1)?.diagnostics).toBeUndefined();
+    expect(requestLogs.at(-1)).toMatchObject({
+      method: "POST",
+      path: "/mcp",
+      rpcMethod: "tools/call",
+      toolName: "memory_list",
+      authType: "bearer",
+      clientId: "legacy",
+      status: 200,
+    });
+    expect(requestLogs.at(-1)).not.toHaveProperty("diagnostics");
+  });
+});
+
+describe("default access logging (MUNIN-426)", () => {
+  it("serves requests through the default access logger when no requestLogger is injected", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const defaultDb = initDatabase(TEST_DB_PATH);
+    try {
+      const { app: defaultApp } = createHttpApp({
+        database: defaultDb,
+        apiKey: LEGACY_API_KEY,
+        apiKeyDpa: DPA_API_KEY,
+        apiKeyConsumer: CONSUMER_API_KEY,
+        issuerUrl: ISSUER_URL,
+        httpHost: "127.0.0.1",
+        httpPort: 3030,
+      });
+
+      const response = await initializeClient(defaultApp);
+      expect(response.status).toBe(200);
+      expect(response.body.result?.serverInfo).toBeDefined();
+    } finally {
+      errorSpy.mockRestore();
+      defaultDb.close();
+      cleanupTestDb();
+    }
   });
 });
 
@@ -846,5 +903,56 @@ describe("HTTP tenant service-token attribution", () => {
       toolName: "memory_history",
       status: 200,
     });
+  });
+});
+
+describe("X-Munin-Request-Id request logging", () => {
+  async function postWithRequestId(value: string) {
+    await supertest(app)
+      .post("/mcp")
+      .set({ ...jsonRpcHeaders(), "X-Munin-Request-Id": value })
+      .send({ jsonrpc: "2.0", id: 1, method: "ping" });
+    return requestLogs.at(-1);
+  }
+
+  it("logs a well-formed request id as requestId", async () => {
+    const id = "0b9f3c1e-6d2a-4f7e-9a51-2c8d7e4b1a36";
+    const entry = await postWithRequestId(id);
+    expect(entry?.path).toBe("/mcp");
+    expect(entry?.requestId).toBe(id);
+  });
+
+  it("does not log an over-long request id", async () => {
+    const entry = await postWithRequestId("a".repeat(65));
+    expect(entry?.path).toBe("/mcp");
+    expect(entry?.requestId).toBeUndefined();
+  });
+
+  it.each([["has space in it"], ['quote"inside-id'], ["short"]])(
+    "ignores a malformed request id (%s)",
+    async (value) => {
+      const entry = await postWithRequestId(value);
+      expect(entry?.path).toBe("/mcp");
+      expect(entry?.requestId).toBeUndefined();
+    },
+  );
+
+  it("rejects values containing newlines or control characters", () => {
+    for (const value of ["abcdefgh\nINJECT", "abcdefgh\r\n", "abcdefgh\u0000"]) {
+      expect(
+        getRequestIdHeader({
+          headers: { "x-munin-request-id": value },
+        } as unknown as Request),
+      ).toBeUndefined();
+    }
+  });
+
+  it("does not require the header", async () => {
+    await supertest(app)
+      .post("/mcp")
+      .set(jsonRpcHeaders())
+      .send({ jsonrpc: "2.0", id: 1, method: "ping" });
+    expect(requestLogs.at(-1)?.path).toBe("/mcp");
+    expect(requestLogs.at(-1)?.requestId).toBeUndefined();
   });
 });

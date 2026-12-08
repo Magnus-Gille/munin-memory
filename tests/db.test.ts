@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import Database from "better-sqlite3";
 import { spawn } from "node:child_process";
 import { unlinkSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -42,6 +42,7 @@ import {
   getAuditHistoryPage,
   createQuerySnapshot,
   rebuildFTS,
+  pruneCodeHealthRecords,
   logToolCall,
   getToolCallAggregates,
   getToolCallTelemetrySnapshot,
@@ -67,9 +68,13 @@ import {
 import { CANONICAL_TRACKED_NEXT_STEP_FINGERPRINT_PREFIX } from "../src/commitment-status.js";
 import { embeddingToBuffer } from "../src/embeddings.js";
 import { namespacePrefixSuccessor } from "../src/internal/namespace-filter.js";
+import { createTestStorage } from "./helpers/test-storage.js";
 
-const TEST_DB_PATH = "/tmp/munin-memory-test.db";
-const VEC_PROBE_PATH = "/tmp/munin-memory-test-vec-probe.db";
+const TEST_STORAGE = createTestStorage("db");
+const TEST_DIR = TEST_STORAGE.dir;
+const TEST_DB_PATH = TEST_STORAGE.path;
+const testDbPath = (filename: string): string => join(TEST_DIR, filename);
+const VEC_PROBE_PATH = testDbPath("vec-probe.db");
 
 function cleanupTestDb() {
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -99,6 +104,8 @@ afterEach(() => {
   db.close();
   cleanupTestDb();
 });
+
+afterAll(TEST_STORAGE.cleanup);
 
 describe("namespacePrefixSuccessor", () => {
   it("advances supplementary-plane code points without using U+FFFF sentinels", () => {
@@ -197,7 +204,7 @@ describe("parsePragmaInt", () => {
   });
 
   it("valid cache_size value applies the PRAGMA; junk value does NOT", () => {
-    const goodDb = initDatabase("/tmp/munin-pragma-good-test.db");
+    const goodDb = initDatabase(testDbPath("pragma-good.db"));
     try {
       // pragma was set via valid "1024" input (zero-appliance profile or direct env)
       // We test the pure helper, then check that a junk value would not be applied.
@@ -213,7 +220,7 @@ describe("parsePragmaInt", () => {
     } finally {
       goodDb.close();
       for (const suffix of ["", "-wal", "-shm"]) {
-        const p = "/tmp/munin-pragma-good-test.db" + suffix;
+        const p = testDbPath("pragma-good.db") + suffix;
         if (existsSync(p)) unlinkSync(p);
       }
     }
@@ -2068,6 +2075,45 @@ describe("rebuildFTS", () => {
       ),
     ).toBe(true);
   });
+
+  it("excludes ledger-backed managed payloads while preserving ordinary split-token rows", () => {
+    const now = new Date().toISOString();
+    writeState(db, "projects/fts-rebuild", "ordinary", "OrdinaryWebFetch target remains searchable", []);
+    const managed = appendLog(db, "projects/fts-rebuild", "managedrebuildsentinel", [], "agent:producer");
+    db.prepare("UPDATE entries SET tags = ? WHERE id = ?")
+      .run(JSON.stringify(["code-health:evidence-v1"]), managed.id);
+    db.prepare(`INSERT INTO code_health_records
+      (principal_id, record_id, namespace, entry_id, payload_hash, expires_at)
+      VALUES ('agent:producer', ?, 'projects/fts-rebuild', ?, 'payload-hash', '2099-01-01T00:00:00.000Z')`)
+      .run("ref:managed-ft-rebuild", managed.id);
+
+    rebuildFTS(db);
+    const find = (term: string) => db.prepare(
+      "SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?",
+    ).all(`"${term}"`);
+    expect(find("managedrebuildsentinel")).toHaveLength(0);
+    expect(find("web fetch")).toHaveLength(1);
+
+    db.prepare("DELETE FROM entries WHERE id = ?").run(managed.id);
+    expect(find("managedrebuildsentinel")).toHaveLength(0);
+    // The index repair is content-only; it does not rewrite ordinary rows.
+    expect(find("web fetch")).toHaveLength(1);
+
+    // Simulate an older index containing a managed term, then verify expiry
+    // cleanup remains safe after a rebuild has established the new boundary.
+    const expiring = appendLog(db, "projects/fts-rebuild", "managedexpiry sentinel", [], "agent:producer");
+    db.prepare("UPDATE entries SET tags = ? WHERE id = ?")
+      .run(JSON.stringify(["code-health:evidence-v1"]), expiring.id);
+    db.prepare(`INSERT INTO code_health_records
+      (principal_id, record_id, namespace, entry_id, payload_hash, expires_at)
+      VALUES ('agent:producer', ?, 'projects/fts-rebuild', ?, 'payload-hash-2', ?)`)
+      .run("ref:managed-ft-expiry", expiring.id, now);
+    rebuildFTS(db);
+    expect(find("managedexpiry")).toHaveLength(0);
+    expect(pruneCodeHealthRecords(db, new Date(Date.now() + 1000).toISOString())).toBe(1);
+    expect(find("managedexpiry")).toHaveLength(0);
+    expect(find("web fetch")).toHaveLength(1);
+  });
 });
 
 describe("embedding_status on entries", () => {
@@ -2478,9 +2524,15 @@ describe("queryEntriesByFilter (no FTS)", () => {
     const plan = db.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`)
       .all(...statement.params) as Array<{ detail: string }>;
 
-    expect(plan.map((row) => row.detail)).toEqual(expect.arrayContaining([
-      "SEARCH entries USING INDEX idx_entries_temporal (namespace=?)",
-      "SEARCH entries USING INDEX idx_entries_temporal (namespace>? AND namespace<?)",
+    // Additive columns can change which equivalent namespace-leading index
+    // SQLite selects; preserve the equality-plus-range SEARCH contract.
+    const namespaceSearches = plan.map(({ detail }) => detail.replace(
+      /idx_entries_(?:temporal|ns_classification)/,
+      "namespace_index",
+    ));
+    expect(namespaceSearches).toEqual(expect.arrayContaining([
+      "SEARCH entries USING INDEX namespace_index (namespace=?)",
+      "SEARCH entries USING INDEX namespace_index (namespace>? AND namespace<?)",
     ]));
   });
 
@@ -3138,16 +3190,16 @@ describe("getEmbeddingQueueCounts", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-embed-test.db" + suffix;
+      const p = testDbPath("health-embed.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-health-embed-test.db");
+    db = initDatabase(testDbPath("health-embed.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-embed-test.db" + suffix;
+      const p = testDbPath("health-embed.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3223,16 +3275,16 @@ describe("getMemorySizeCounts", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-size-test.db" + suffix;
+      const p = testDbPath("health-size.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-health-size-test.db");
+    db = initDatabase(testDbPath("health-size.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-size-test.db" + suffix;
+      const p = testDbPath("health-size.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3268,16 +3320,16 @@ describe("getHealthRetrievalMetrics", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-retrieval-test.db" + suffix;
+      const p = testDbPath("health-retrieval.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-health-retrieval-test.db");
+    db = initDatabase(testDbPath("health-retrieval.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-retrieval-test.db" + suffix;
+      const p = testDbPath("health-retrieval.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3365,16 +3417,16 @@ describe("getRetrievalLatencyPercentiles", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-latency-test.db" + suffix;
+      const p = testDbPath("health-latency.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-health-latency-test.db");
+    db = initDatabase(testDbPath("health-latency.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-latency-test.db" + suffix;
+      const p = testDbPath("health-latency.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3455,16 +3507,16 @@ describe("recordAccessDenied + getAccessDeniedCount7d", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-access-denied-test.db" + suffix;
+      const p = testDbPath("access-denied.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-access-denied-test.db");
+    db = initDatabase(testDbPath("access-denied.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-access-denied-test.db" + suffix;
+      const p = testDbPath("access-denied.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3533,16 +3585,16 @@ describe("countUnusedSurfaces — owner gate", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-unused-gate-test.db" + suffix;
+      const p = testDbPath("unused-gate.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-unused-gate-test.db");
+    db = initDatabase(testDbPath("unused-gate.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-unused-gate-test.db" + suffix;
+      const p = testDbPath("unused-gate.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3562,16 +3614,16 @@ describe("getClassificationDistribution", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-class-test.db" + suffix;
+      const p = testDbPath("health-class.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-health-class-test.db");
+    db = initDatabase(testDbPath("health-class.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-class-test.db" + suffix;
+      const p = testDbPath("health-class.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3607,16 +3659,16 @@ describe("getSecurityEventCounts", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-security-test.db" + suffix;
+      const p = testDbPath("health-security.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-health-security-test.db");
+    db = initDatabase(testDbPath("health-security.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-security-test.db" + suffix;
+      const p = testDbPath("health-security.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });
@@ -3675,16 +3727,16 @@ describe("getLastSynthesisAt / getAvgConsolidationLatencyMs", () => {
 
   beforeEach(() => {
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-consol-test.db" + suffix;
+      const p = testDbPath("health-consol.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
-    db = initDatabase("/tmp/munin-health-consol-test.db");
+    db = initDatabase(testDbPath("health-consol.db"));
   });
 
   afterEach(() => {
     db.close();
     for (const suffix of ["", "-wal", "-shm"]) {
-      const p = "/tmp/munin-health-consol-test.db" + suffix;
+      const p = testDbPath("health-consol.db") + suffix;
       if (existsSync(p)) unlinkSync(p);
     }
   });

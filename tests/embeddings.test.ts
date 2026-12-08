@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi, type MockInstance } from "vitest";
 import Database from "better-sqlite3";
 import { unlinkSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -10,6 +10,7 @@ import {
   appendLog,
   queryEntriesSemantic,
   queryEntriesSemanticScored,
+  queryEntriesLexicalScored,
   queryEntriesHybrid,
   queryEntriesHybridScored,
   vecLoaded,
@@ -33,18 +34,24 @@ import {
   stopEmbeddingWorker,
   resetOrphanedProcessingRows,
   _embeddingConfig,
+  _getWorkerClaimTokenForTesting,
   getEmbeddingCacheDir,
   VALID_DTYPES,
   resolveEmbeddingsDtype,
   _setPipelineFactoryForTesting,
   getActiveEmbeddingModel,
+  getActiveEmbeddingIdentity,
   isEmbeddingCircuitBreakerTripped,
   getActiveEmbeddingDtype,
   _forceCircuitBreakerTrippedForTesting,
 } from "../src/embeddings.js";
 import { executeQuery } from "../benchmark/runner.js";
+import { fuseHybridResults } from "../src/tools.js";
+import { createTestStorage } from "./helpers/test-storage.js";
 
-const TEST_DB_PATH = "/tmp/munin-memory-embeddings-test.db";
+const TEST_STORAGE = createTestStorage("embeddings");
+const TEST_DB_PATH = TEST_STORAGE.path;
+const PROBE_STORAGE = createTestStorage("embeddings-probe");
 const EMBEDDING_DIM = 384;
 
 function cleanupTestDb() {
@@ -104,14 +111,10 @@ let db: Database.Database;
 
 // Probe vec availability at module load time (before any tests run)
 // skipIf evaluates at suite collection time, before beforeEach
-const probeDb = initDatabase("/tmp/munin-memory-embeddings-probe.db");
+const probeDb = initDatabase(PROBE_STORAGE.path);
 const vecAvailable = vecLoaded();
 probeDb.close();
 cleanupTestDb();
-for (const suffix of ["", "-wal", "-shm"]) {
-  const p = "/tmp/munin-memory-embeddings-probe.db" + suffix;
-  if (existsSync(p)) unlinkSync(p);
-}
 
 beforeEach(() => {
   cleanupTestDb();
@@ -119,6 +122,11 @@ beforeEach(() => {
   resetCircuitBreaker();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   _setExtractorForTesting(mockExtractor as any);
+});
+
+afterAll(() => {
+  TEST_STORAGE.cleanup();
+  PROBE_STORAGE.cleanup();
 });
 
 afterEach(async () => {
@@ -524,6 +532,32 @@ describe("hybrid RRF search", () => {
     expect(hybridResults.results).toHaveLength(50);
   });
 
+  it.skipIf(!vecAvailable)("breaks equal fused scores by lexical rank, and both fusion paths agree (#340)", () => {
+    // Lexical-only entries (no embedding) and semantic-only entries (no keyword)
+    // tie at equal ranks; ids are chosen so id order would interleave them wrongly.
+    const lex1 = writeState(db, "test/ns", "zz-lex1", "tietoken tietoken tietoken", []).id;
+    const lex2 = writeState(db, "test/ns", "zz-lex2", "tietoken filler words here to dilute the match", []).id;
+    const sem1 = writeState(db, "test/ns", "aa-sem1", "nothing in common one", []).id;
+    const sem2 = writeState(db, "test/ns", "aa-sem2", "nothing in common two", []).id;
+    storeEmbedding(db, sem1, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, sem2, embeddingToBuffer(makeEmbedding(1.5)), "test");
+    db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(sem1, sem2);
+
+    const ftsOptions = { query: "tietoken", limit: 50, includeExpired: true };
+    const semanticOptions = { queryEmbedding: embeddingToBuffer(makeEmbedding(1)), limit: 50, includeExpired: true };
+
+    const lexical = queryEntriesLexicalScored(db, ftsOptions);
+    const semantic = queryEntriesSemanticScored(db, semanticOptions);
+    expect(lexical.map((r) => r.entry.id)).toEqual([lex1, lex2]);
+    expect(semantic.map((r) => r.entry.id)).toEqual([sem1, sem2]);
+
+    const expected = [lex1, sem1, lex2, sem2];
+    const fromHandler = fuseHybridResults(lexical, semantic).map((r) => r.entry.id);
+    const fromRunner = queryEntriesHybridScored(db, { ftsOptions, semanticOptions }).results.map((r) => r.entry.id);
+    expect(fromHandler).toEqual(expected);
+    expect(fromRunner).toEqual(expected);
+  });
+
   it.skipIf(!vecAvailable)("ranks entries present in both FTS and vec higher", () => {
     // Entry that matches both FTS ("cat") and vec (seed 1)
     const { id: bothId } = writeState(db, "test/ns", "both", "The cat is a wonderful animal", ["test"]);
@@ -663,6 +697,144 @@ describe("background worker", () => {
     expect(after.embedding_status).toBe("pending");
     // updated_at must NOT be disturbed (no CAS/content-change side effect)
     expect(after.updated_at).toBe(before);
+  });
+
+  it("does not reset a fresh claim another process holds in-flight (MUNIN-170)", () => {
+    const { id } = writeState(db, "test/ns", "inflight", "held by another worker", []);
+    // A second connection stands in for a concurrent worker process.
+    const other = new Database(TEST_DB_PATH);
+    try {
+      other
+        .prepare(
+          "UPDATE entries SET embedding_status = 'processing', embedding_claimed_at = ?, embedding_claim_token = 'other-worker' WHERE id = ?",
+        )
+        .run(new Date().toISOString(), id);
+    } finally {
+      other.close();
+    }
+
+    expect(resetOrphanedProcessingRows(db)).toBe(0);
+    const held = db
+      .prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id) as { embedding_status: string; embedding_claim_token: string };
+    expect(held).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+
+    // Once the claim is older than the timeout it is an orphan and is reset.
+    expect(resetOrphanedProcessingRows(db, Date.now() + _embeddingConfig.claimTimeoutMs + 1_000)).toBe(1);
+    const reset = db
+      .prepare("SELECT embedding_status, embedding_claimed_at, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id);
+    expect(reset).toEqual({ embedding_status: "pending", embedding_claimed_at: null, embedding_claim_token: null });
+  });
+
+  it.skipIf(!vecAvailable)("stamps claims with this worker's token and clears them on success", async () => {
+    const { id } = writeState(db, "test/ns", "stamped", "content about cats", []);
+    const seen: Array<{ status: string; token: string | null; at: string | null }> = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    _setExtractorForTesting(((text: string, opts: any) => {
+      seen.push(
+        db.prepare("SELECT embedding_status AS status, embedding_claim_token AS token, embedding_claimed_at AS at FROM entries WHERE id = ?")
+          .get(id) as { status: string; token: string | null; at: string | null },
+      );
+      return mockExtractor(text, opts);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any);
+
+    startEmbeddingWorker(db);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await stopEmbeddingWorker();
+
+    expect(seen[0].status).toBe("processing");
+    expect(seen[0].token).toBe(_getWorkerClaimTokenForTesting());
+    expect(seen[0].at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    const after = db
+      .prepare("SELECT embedding_status, embedding_claimed_at, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id);
+    expect(after).toEqual({ embedding_status: "generated", embedding_claimed_at: null, embedding_claim_token: null });
+  });
+
+  it.skipIf(!vecAvailable)("does not finalize a row another worker reclaimed mid-embedding (MUNIN-170)", async () => {
+    const { id } = writeState(db, "test/ns", "stolen", "content about cats", []);
+    let stolen = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    _setExtractorForTesting(((text: string, opts: any) => {
+      if (!stolen) {
+        stolen = true;
+        db.prepare(
+          "UPDATE entries SET embedding_claim_token = 'other-worker', embedding_claimed_at = ? WHERE id = ?",
+        ).run(new Date().toISOString(), id);
+      }
+      return mockExtractor(text, opts);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any);
+
+    startEmbeddingWorker(db);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await stopEmbeddingWorker();
+
+    const row = db
+      .prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?")
+      .get(id);
+    expect(row).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+    expect(db.prepare("SELECT 1 FROM entries_vec WHERE entry_id = ?").get(id)).toBeUndefined();
+  });
+
+  it.skipIf(!vecAvailable)("requeue after a mid-batch stop leaves another worker's claim alone (MUNIN-170)", async () => {
+    const a = writeState(db, "test/ns", "rq-a", "content about cats", []).id;
+    const b = writeState(db, "test/ns", "rq-b", "content about dogs", []).id;
+    let calls = 0;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    _setExtractorForTesting(((text: string, opts: any) => {
+      calls += 1;
+      if (calls === 1) {
+        // Another worker reclaims b, then the breaker trips before b is reached.
+        db.prepare(
+          "UPDATE entries SET embedding_claim_token = 'other-worker', embedding_claimed_at = ? WHERE id = ?",
+        ).run(new Date().toISOString(), b);
+        _forceCircuitBreakerTrippedForTesting(true);
+      }
+      return mockExtractor(text, opts);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any);
+
+    try {
+      startEmbeddingWorker(db);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await stopEmbeddingWorker();
+    } finally {
+      _forceCircuitBreakerTrippedForTesting(false);
+    }
+
+    const row = (id: string) =>
+      db.prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?").get(id);
+    expect(row(b)).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+    expect((row(a) as { embedding_status: string }).embedding_status).not.toBe("processing");
+  });
+
+  it.skipIf(!vecAvailable)("does not mark failed a row another worker reclaimed (MUNIN-170)", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { id } = writeState(db, "test/ns", "stolen-fail", "content about cats", []);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      _setExtractorForTesting((() => {
+        db.prepare(
+          "UPDATE entries SET embedding_claim_token = 'other-worker', embedding_claimed_at = ? WHERE id = ?",
+        ).run(new Date().toISOString(), id);
+        return Promise.reject(new Error("model crashed"));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      }) as any);
+
+      startEmbeddingWorker(db);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await stopEmbeddingWorker();
+
+      const row = db
+        .prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?")
+        .get(id);
+      expect(row).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it.skipIf(!vecAvailable)("reclaims and embeds an orphaned 'processing' row via startup", async () => {
@@ -1149,7 +1321,7 @@ describe("initEmbeddings pipeline options wiring", () => {
     expect(sink.options?.cache_dir).toBe(getEmbeddingCacheDir());
   });
 
-  it.skipIf(!vecAvailable)("omits dtype from pipeline options when unset", async () => {
+  it.skipIf(!vecAvailable)("pins fp32 in pipeline options when dtype is unset", async () => {
     const sink: { options?: Record<string, unknown> } = {};
     captureFactory(sink);
 
@@ -1160,7 +1332,7 @@ describe("initEmbeddings pipeline options wiring", () => {
     const ok = await initEmbeddings();
     expect(ok).toBe(true);
     expect(sink.options).toBeDefined();
-    expect("dtype" in sink.options!).toBe(false);
+    expect(sink.options?.dtype).toBe("fp32");
   });
 
   it.skipIf(!vecAvailable)("sets local_files_only only when localOnly is enabled", async () => {
@@ -1226,16 +1398,21 @@ describe("worker stale-model convergence", () => {
   // but passed queryEmbeddingModel=undefined → guard disabled → mixed-space possible.
   // Fix: auto-derive getActiveEmbeddingModel() when no frozen provider is supplied.
   it.skipIf(!vecAvailable)(
-    "executeQuery auto-applies active model guard when no frozen provider is given",
+    "executeQuery auto-applies model and identity guards when no frozen provider is given",
     async () => {
       // Two entries: one with activeModel vectors, one with staleModel vectors.
       const activeModel = getActiveEmbeddingModel();
       const { id: activeId } = writeState(db, "test/runner-guard", "active", "content about cats", []);
       const { id: staleId } = writeState(db, "test/runner-guard", "stale", "content about dogs", []);
 
-      // Store embeddings with different models
-      storeEmbedding(db, activeId, embeddingToBuffer(makeEmbedding(1)), activeModel);
-      storeEmbedding(db, staleId, embeddingToBuffer(makeEmbedding(2)), "stale-model");
+      const identity = getActiveEmbeddingIdentity();
+      expect(identity).not.toBeNull();
+      const { id: legacyId } = writeState(db, "test/runner-guard", "legacy", "legacy cats", []);
+      const { id: wrongIdentityId } = writeState(db, "test/runner-guard", "wrong-identity", "stale identity cats", []);
+      storeEmbedding(db, activeId, embeddingToBuffer(makeEmbedding(1)), activeModel, identity!);
+      storeEmbedding(db, staleId, embeddingToBuffer(makeEmbedding(2)), "stale-model", identity!);
+      storeEmbedding(db, legacyId, embeddingToBuffer(makeEmbedding(1)), activeModel);
+      storeEmbedding(db, wrongIdentityId, embeddingToBuffer(makeEmbedding(1)), activeModel, "wrong-identity");
 
       // executeQuery with mode="semantic", no queryEmbeddingProvider, no queryEmbeddingModel.
       // The mock extractor returns a deterministic embedding for "cats" (seed 1).
@@ -1255,6 +1432,8 @@ describe("worker stale-model convergence", () => {
       // activeId (activeModel) must appear; staleId must NOT appear
       expect(ids).toContain(activeId);
       expect(ids).not.toContain(staleId);
+      expect(ids).not.toContain(legacyId);
+      expect(ids).not.toContain(wrongIdentityId);
     },
   );
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import Database from "better-sqlite3";
 import { unlinkSync, existsSync } from "node:fs";
 import * as sqliteVec from "sqlite-vec";
@@ -17,8 +17,10 @@ import {
   createReviewProposal,
   pruneReviewProposals,
 } from "../src/review-inbox.js";
+import { createTestStorage } from "./helpers/test-storage.js";
 
-const TEST_DB_PATH = "/tmp/munin-memory-migrations-test.db";
+const TEST_STORAGE = createTestStorage("migrations");
+const TEST_DB_PATH = TEST_STORAGE.path;
 
 function cleanupTestDb() {
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -32,6 +34,41 @@ function openRawDb(): Database.Database {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   return db;
+}
+
+function applyMigrationsThrough(db: Database.Database, maximumVersion: number): void {
+  registerMuninUDFs(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+  )`);
+  for (const migration of migrations.filter(({ version }) => version <= maximumVersion)) {
+    db.transaction(() => {
+      migration.up(db);
+      db.prepare("INSERT INTO schema_version (version, applied_at) VALUES (?, ?)")
+        .run(migration.version, "2026-10-10T00:00:00.000Z");
+    })();
+  }
+}
+
+function insertLegacyReceipt(
+  db: Database.Database,
+  values: {
+    principal: string;
+    key: string;
+    tool: string;
+    namespace: string;
+    entryId: string;
+    classification?: string;
+  },
+): void {
+  db.prepare(`INSERT INTO write_receipts (
+    principal_id, idempotency_key, tool_name, namespace, request_hash, entry_id,
+    entry_key, entry_updated_at, classification, result_status, valid_from, supersedes
+  ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'stored', NULL, NULL)`).run(
+    values.principal, values.key, values.tool, values.namespace, "hash",
+    values.entryId, "2026-10-10T00:00:00.000Z", values.classification ?? "internal",
+  );
 }
 
 function makeReviewCall(db: Database.Database) {
@@ -64,6 +101,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanupTestDb();
 });
+
+afterAll(TEST_STORAGE.cleanup);
 
 describe("runMigrations", () => {
   it("creates schema_version table", () => {
@@ -435,6 +474,112 @@ describe("runMigrations", () => {
       .prepare("SELECT content FROM entries WHERE id = 'test-id'")
       .get() as { content: string } | undefined;
     expect(entry?.content).toBe("survives re-migration");
+    db.close();
+  });
+});
+
+describe("migration v29 — bind code-health receipts to retained records", () => {
+  it("adds the nullable binding on fresh databases", () => {
+    const db = openRawDb();
+    runMigrations(db);
+    const columns = db.prepare("PRAGMA table_info(write_receipts)").all() as Array<{ name: string; notnull: number }>;
+    expect(columns.find(({ name }) => name === "code_health_record_id")).toMatchObject({ notnull: 0 });
+    expect(getSchemaVersion(db)).toBe(33);
+    db.close();
+  });
+
+  it("backfills live aliases by same-principal entry and deleted originals by idempotency key", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 28);
+    const liveEntryId = "code-health-live-entry";
+    const now = "2026-10-10T00:00:00.000Z";
+    db.prepare(`INSERT INTO entries
+      (id, namespace, key, entry_type, content, tags, agent_id, created_at, updated_at)
+      VALUES (?, 'projects/code-health', NULL, 'log', '{}', '["code-health:evidence-v1"]', 'agent:a', ?, ?)`)
+      .run(liveEntryId, now, now);
+    db.prepare(`INSERT INTO code_health_records
+      (principal_id, record_id, namespace, entry_id, payload_hash, expires_at, idempotency_key)
+      VALUES ('agent:a', 'ref:live', 'projects/code-health', ?, 'hash-live', '2027-04-10T00:00:00.000Z', 'key-original')`)
+      .run(liveEntryId);
+    db.prepare(`INSERT INTO code_health_records
+      (principal_id, record_id, namespace, entry_id, payload_hash, expires_at, idempotency_key)
+      VALUES ('agent:a', 'ref:deleted', NULL, NULL, 'hash-deleted', '2027-04-10T00:00:00.000Z', 'key-deleted')`).run();
+    insertLegacyReceipt(db, { principal: "agent:a", key: "key-original", tool: "memory_code_health", namespace: "projects/code-health", entryId: liveEntryId });
+    insertLegacyReceipt(db, { principal: "agent:a", key: "key-alias", tool: "memory_code_health", namespace: "projects/code-health", entryId: liveEntryId });
+    insertLegacyReceipt(db, { principal: "agent:a", key: "key-deleted", tool: "memory_code_health", namespace: "", entryId: "", classification: "public" });
+    insertLegacyReceipt(db, { principal: "agent:a", key: "key-unrelated", tool: "memory_write", namespace: "projects/code-health", entryId: liveEntryId });
+
+    runMigrations(db);
+    const bindings = db.prepare(`SELECT idempotency_key, code_health_record_id FROM write_receipts
+      WHERE principal_id = 'agent:a' ORDER BY idempotency_key`).all();
+    expect(bindings).toEqual([
+      { idempotency_key: "key-alias", code_health_record_id: "ref:live" },
+      { idempotency_key: "key-deleted", code_health_record_id: "ref:deleted" },
+      { idempotency_key: "key-original", code_health_record_id: "ref:live" },
+      { idempotency_key: "key-unrelated", code_health_record_id: null },
+    ]);
+    db.close();
+  });
+
+  it("fails closed when a deleted alias cannot be mapped without guessing", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 28);
+    db.prepare(`INSERT INTO code_health_records
+      (principal_id, record_id, namespace, entry_id, payload_hash, expires_at, idempotency_key)
+      VALUES ('agent:a', 'ref:deleted', NULL, NULL, 'hash-deleted', '2027-04-10T00:00:00.000Z', 'key-original')`).run();
+    insertLegacyReceipt(db, { principal: "agent:a", key: "key-original", tool: "memory_code_health", namespace: "", entryId: "", classification: "public" });
+    insertLegacyReceipt(db, { principal: "agent:a", key: "key-alias", tool: "memory_code_health", namespace: "projects/code-health", entryId: "deleted-entry" });
+
+    expect(() => runMigrations(db)).toThrow(/unbound memory_code_health write receipts/);
+    expect(getSchemaVersion(db)).toBe(28);
+    expect((db.prepare("PRAGMA table_info(write_receipts)").all() as Array<{ name: string }>).some(({ name }) => name === "code_health_record_id")).toBe(false);
+    db.close();
+  });
+});
+
+describe("migration v30 — repair managed-row FTS exclusion", () => {
+  it("purges live and orphaned managed terms while preserving ordinary augmented search", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 29);
+    const now = "2026-10-10T00:00:00.000Z";
+    db.prepare(`INSERT INTO entries
+      (id, namespace, key, entry_type, content, tags, agent_id, created_at, updated_at)
+      VALUES ('ordinary-row', 'projects/ordinarytarget', 'note', 'state', 'OrdinaryWebFetch migrordinarytoken', '[]', 'agent:a', ?, ?)`)
+      .run(now, now);
+    const insertManaged = db.prepare(`INSERT INTO entries
+      (id, namespace, key, entry_type, content, tags, agent_id, created_at, updated_at)
+      VALUES (?, 'projects/managedtarget', NULL, 'log', ?, '["code-health:evidence-v1"]', 'agent:a', ?, ?)`);
+    const liveId = "live-managed-row";
+    const deletedId = "deleted-managed-row";
+    insertManaged.run(liveId, "livecodehealthmigrationtoken", now, now);
+    insertManaged.run(deletedId, "orphanedcodehealthmigrationtoken", now, now);
+    db.prepare(`INSERT INTO code_health_records
+      (principal_id, record_id, namespace, entry_id, payload_hash, expires_at)
+      VALUES ('agent:a', 'ref:live-managed', 'projects/managedtarget', ?, 'live-hash', '2099-01-01T00:00:00.000Z'),
+             ('agent:a', 'ref:deleted-managed', 'projects/managedtarget', ?, 'deleted-hash', '2099-01-01T00:00:00.000Z')`)
+      .run(liveId, deletedId);
+
+    // Reproduce contamination from a prior faulty rebuild; the deleted row's
+    // FTS terms become orphaned because migration 28 intentionally skips its
+    // managed-row delete trigger.
+    const injectStale = db.prepare(`INSERT INTO entries_fts(rowid, content, namespace, key, tags)
+      SELECT rowid, content, namespace, key, tags FROM entries WHERE id = ?`);
+    injectStale.run(liveId);
+    injectStale.run(deletedId);
+    db.prepare("DELETE FROM entries WHERE id = ?").run(deletedId);
+    const find = (term: string) => db.prepare(
+      "SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?",
+    ).all(`\"${term}\"`);
+    expect(find("livecodehealthmigrationtoken")).toHaveLength(1);
+    expect(find("orphanedcodehealthmigrationtoken")).toHaveLength(1);
+
+    runMigrations(db);
+
+    expect(getSchemaVersion(db)).toBe(33);
+    expect(find("livecodehealthmigrationtoken")).toHaveLength(0);
+    expect(find("orphanedcodehealthmigrationtoken")).toHaveLength(0);
+    expect(find("ordinarywebfetch")).toHaveLength(1);
+    expect(find("web fetch")).toHaveLength(1);
     db.close();
   });
 });
@@ -1229,14 +1374,14 @@ describe("migration v19 — retrieval_events.duration_ms", () => {
         applied_at TEXT NOT NULL
       );
     `);
-    // Mark all versions up to v18 as applied WITHOUT creating any tables.
-    for (let v = 1; v <= 18; v++) {
-      db.prepare("INSERT INTO schema_version (version, applied_at) VALUES (?, ?)").run(
-        v, new Date().toISOString(),
-      );
-    }
-    // runMigrations should run v19; the table-absent guard must prevent a throw.
-    expect(() => runMigrations(db)).not.toThrow();
+    // Exercise v19 itself. Continuing through later migrations would create an
+    // invalid synthetic baseline for migrations that require the real entries
+    // schema (including the code-health deletion trigger).
+    const migration19 = migrations.find(({ version }) => version === 19);
+    expect(migration19).toBeDefined();
+    expect(() => migration19!.up(db)).not.toThrow();
+    expect(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retrieval_events'").get())
+      .toBeUndefined();
     db.close();
   });
 });
@@ -1460,6 +1605,207 @@ describe("migration v20 — correction lineage", () => {
       ).run(after, after, after);
     }).toThrow(/UNIQUE constraint failed/);
 
+    db.close();
+  });
+});
+
+describe("migration v32 — entries_au fires only for indexed columns (#412)", () => {
+  const NOW = "2026-10-20T00:00:00.000Z";
+
+  function insertEntry(
+    db: Database.Database,
+    id: string,
+    namespace: string,
+    key: string,
+    content: string,
+    tags = "[]",
+  ): number {
+    db.prepare(
+      `INSERT INTO entries (id, namespace, key, entry_type, content, tags, agent_id, created_at, updated_at)
+       VALUES (?, ?, ?, 'state', ?, ?, 'agent:a', ?, ?)`,
+    ).run(id, namespace, key, content, tags, NOW, NOW);
+    return (db.prepare("SELECT rowid FROM entries WHERE id = ?").get(id) as { rowid: number }).rowid;
+  }
+
+  function matchIds(db: Database.Database, query: string): string[] {
+    return (
+      db.prepare(
+        `SELECT e.id FROM entries_fts f JOIN entries e ON e.rowid = f.rowid
+          WHERE entries_fts MATCH ? ORDER BY e.id`,
+      ).all(query) as Array<{ id: string }>
+    ).map((row) => row.id);
+  }
+
+  function triggerSql(db: Database.Database): string {
+    return (
+      db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'entries_au'").get() as { sql: string }
+    ).sql;
+  }
+
+  /** Replace the tokenizer UDF with a counting wrapper to observe FTS rewrites. */
+  function countTokenizerCalls(db: Database.Database): { calls: () => number; reset: () => void } {
+    let calls = 0;
+    db.function("munin_split_tokens", { deterministic: true, varargs: false }, (text: unknown) => {
+      calls += 1;
+      return splitCamelCaseTokens(text);
+    });
+    return { calls: () => calls, reset: () => { calls = 0; } };
+  }
+
+  it("declares the indexed column list in sqlite_master on fresh and upgraded databases", () => {
+    const fresh = openRawDb();
+    runMigrations(fresh);
+    expect(getSchemaVersion(fresh)).toBe(33);
+    expect(triggerSql(fresh)).toMatch(/AFTER UPDATE OF content, namespace, key, tags, rowid ON entries\b/);
+    fresh.close();
+    cleanupTestDb();
+
+    const upgraded = openRawDb();
+    applyMigrationsThrough(upgraded, 31);
+    expect(triggerSql(upgraded)).not.toMatch(/UPDATE OF/);
+    runMigrations(upgraded);
+    expect(triggerSql(upgraded)).toMatch(/AFTER UPDATE OF content, namespace, key, tags, rowid ON entries\b/);
+    upgraded.close();
+  });
+
+  it("keeps the trigger body and code-health WHEN logic identical to v28", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 31);
+    const before = triggerSql(db);
+    runMigrations(db);
+    const after = triggerSql(db);
+    expect(before).toContain("code-health:evidence-v1");
+    expect(after.replace(" OF content, namespace, key, tags, rowid", "")).toBe(before);
+    db.close();
+  });
+
+  it("does not rewrite the FTS row for updates that touch no indexed column", () => {
+    const db = openRawDb();
+    runMigrations(db);
+    insertEntry(db, "e1", "projects/fts412", "note", "BigPayload body text", '["alpha"]');
+    const counter = countTokenizerCalls(db);
+
+    counter.reset();
+    db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id = 'e1'").run();
+    db.prepare("UPDATE entries SET embedding_model = 'm', embedding_identity = 'i', updated_at = ? WHERE id = 'e1'").run("2026-10-21T00:00:00.000Z");
+    db.prepare("UPDATE entries SET classification = 'client-restricted' WHERE id = 'e1'").run();
+    expect(counter.calls()).toBe(0);
+    expect(matchIds(db, "bigpayload")).toEqual(["e1"]);
+
+    // Control: an indexed column update rewrites the row (delete + insert).
+    counter.reset();
+    db.prepare("UPDATE entries SET content = 'BigPayload body text two' WHERE id = 'e1'").run();
+    expect(counter.calls()).toBe(2);
+    db.close();
+  });
+
+  it("does not rewrite a deliberately desynced FTS row on a status-only update", () => {
+    const db = openRawDb();
+    runMigrations(db);
+    const rowid = insertEntry(db, "e1", "projects/fts412", "note", "originalterm");
+    // Drop the real FTS row so only a trigger-driven rewrite could restore it.
+    db.prepare(
+      "INSERT INTO entries_fts(entries_fts, rowid, content, namespace, key, tags) VALUES ('delete', ?, ?, ?, ?, ?)",
+    ).run(rowid, "originalterm ", "projects/fts412", "note", "[]");
+    expect(matchIds(db, "originalterm")).toEqual([]);
+
+    db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id = 'e1'").run();
+    expect(matchIds(db, "originalterm")).toEqual([]);
+    db.close();
+  });
+
+  it("still syncs FTS when content, namespace, key or tags change", () => {
+    const db = openRawDb();
+    runMigrations(db);
+    insertEntry(db, "e1", "projects/oldspace", "oldkey", "oldcontent", '["oldtag"]');
+
+    db.prepare("UPDATE entries SET content = 'newcontent' WHERE id = 'e1'").run();
+    expect(matchIds(db, "oldcontent")).toEqual([]);
+    expect(matchIds(db, "newcontent")).toEqual(["e1"]);
+
+    db.prepare("UPDATE entries SET namespace = 'projects/newspace' WHERE id = 'e1'").run();
+    expect(matchIds(db, "namespace:oldspace")).toEqual([]);
+    expect(matchIds(db, "namespace:newspace")).toEqual(["e1"]);
+
+    db.prepare("UPDATE entries SET key = 'newkey' WHERE id = 'e1'").run();
+    expect(matchIds(db, "key:oldkey")).toEqual([]);
+    expect(matchIds(db, "key:newkey")).toEqual(["e1"]);
+
+    db.prepare("UPDATE entries SET tags = '[\"newtag\"]' WHERE id = 'e1'").run();
+    expect(matchIds(db, "tags:oldtag")).toEqual([]);
+    expect(matchIds(db, "tags:newtag")).toEqual(["e1"]);
+
+    // Managed code-health evidence must still leave and re-enter the index via tags.
+    db.prepare("UPDATE entries SET tags = '[\"code-health:evidence-v1\"]' WHERE id = 'e1'").run();
+    expect(matchIds(db, "newcontent")).toEqual([]);
+    db.prepare("UPDATE entries SET tags = '[]' WHERE id = 'e1'").run();
+    expect(matchIds(db, "newcontent")).toEqual(["e1"]);
+
+    expect(() => db.exec("INSERT INTO entries_fts(entries_fts) VALUES('integrity-check')")).not.toThrow();
+    db.close();
+  });
+
+  it("keeps FTS bound to the row when entries.rowid itself changes", () => {
+    const db = openRawDb();
+    runMigrations(db);
+    const oldRowid = insertEntry(db, "e1", "projects/fts412", "note", "rowidterm");
+    const newRowid = oldRowid + 1000;
+    expect(matchIds(db, "rowidterm")).toEqual(["e1"]);
+
+    db.prepare("UPDATE entries SET rowid = ? WHERE id = 'e1'").run(newRowid);
+
+    expect(matchIds(db, "rowidterm")).toEqual(["e1"]);
+    expect(
+      db.prepare("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'rowidterm'").all(),
+    ).toEqual([{ rowid: newRowid }]);
+    expect(() => db.exec("INSERT INTO entries_fts(entries_fts) VALUES('integrity-check')")).not.toThrow();
+    db.close();
+  });
+
+  it("leaves existing FTS rows consistent and is idempotent", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 31);
+    insertEntry(db, "e1", "projects/fts412", "note", "UpgradeWebFetch marker");
+    insertEntry(db, "e2", "projects/fts412", "other", "hidden", '["code-health:evidence-v1"]');
+    const ftsBefore = db.prepare("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'marker'").all();
+
+    runMigrations(db);
+    runMigrations(db);
+    const v32 = migrations.find(({ version }) => version === 32)!;
+    db.transaction(() => v32.up(db))();
+
+    expect(getSchemaVersion(db)).toBe(33);
+    expect(db.prepare("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'marker'").all()).toEqual(ftsBefore);
+    expect(matchIds(db, "web fetch")).toEqual(["e1"]);
+    expect(matchIds(db, "hidden")).toEqual([]);
+    expect(
+      db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'entries_au'").get(),
+    ).toEqual({ n: 1 });
+    expect(() => db.exec("INSERT INTO entries_fts(entries_fts) VALUES('integrity-check')")).not.toThrow();
+    db.close();
+  });
+});
+
+describe("migration v33 — embedding claim ownership (MUNIN-170)", () => {
+  it("adds nullable claim columns, keeps legacy 'processing' rows resettable, and is idempotent", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 32);
+    db.prepare(
+      `INSERT INTO entries (id, namespace, key, entry_type, content, tags, agent_id, created_at, updated_at, embedding_status)
+       VALUES ('e1', 'projects/m33', 'k', 'state', 'c', '[]', 'agent:a', ?, ?, 'processing')`,
+    ).run("2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z");
+
+    runMigrations(db);
+    runMigrations(db);
+    const v33 = migrations.find(({ version }) => version === 33)!;
+    db.transaction(() => v33.up(db))();
+
+    expect(getSchemaVersion(db)).toBe(33);
+    const cols = (db.prepare("PRAGMA table_info(entries)").all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).toEqual(expect.arrayContaining(["embedding_claimed_at", "embedding_claim_token"]));
+    expect(
+      db.prepare("SELECT embedding_status, embedding_claimed_at, embedding_claim_token FROM entries WHERE id = 'e1'").get(),
+    ).toEqual({ embedding_status: "processing", embedding_claimed_at: null, embedding_claim_token: null });
     db.close();
   });
 });

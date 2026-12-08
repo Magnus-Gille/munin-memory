@@ -21,17 +21,17 @@ For the full argument, see [Resilient and Sovereign AI](https://gille.ai/en/blog
 
 Munin is more than a key-value store for AI. The features are designed around how an assistant actually needs to think across time, across devices, and across people.
 
-- **Background consolidation (the "sleep" feature)** — an optional worker periodically synthesizes recent log entries into an enriched `synthesis` entry via an OpenRouter LLM call, extracting decisions, open threads, and cross-namespace references. The human-maintained `status` entry is treated as ground truth: the synthesizer supplements it, but can never override phase or lifecycle. Ground-truth anchoring is enforced in the prompt, not by trust.
+- **Background consolidation (the "sleep" feature)** — an optional worker periodically synthesizes recent log entries into an enriched `synthesis` entry via the configured LLM endpoint, extracting decisions, open threads, and cross-namespace references. The human-maintained `status` entry is treated as ground truth: the synthesizer supplements it, but can never override phase or lifecycle. Ground-truth anchoring is enforced in the prompt, not by trust. Consolidation is limited to `internal` inputs until a provider has explicit approval for higher classifications; a custom endpoint URL alone is not treated as proof of local or approved processing. `client-confidential` and `client-restricted` inputs are skipped before any provider call.
 - **Computed lifecycle dashboard** — `memory_orient` returns a single "where is everything" view, computed dynamically from status entries in `projects/*` and `clients/*` and grouped by lifecycle (active, blocked, completed, stopped, maintenance, archived). The default handshake is `detail:"compact"`; `detail:"beginner"` swaps live estate data for the mental model, starter tool index, workflows, and safe write examples. No manual workbench to keep current.
 - **Retrospective synthesis tools** — `memory_narrative`, `memory_commitments`, `memory_patterns`, and `memory_handoff` derive reviewable, source-backed signals from logs and audit history: blocker age, decision churn, open commitments, anti-patterns, and handoff packs between environments or agents. `memory_commitments` is deliberately conservative: canonical tracked-status `Next Steps`, dated future clauses in visible tracked-status prose, explicit `memory_log` commitment phrases such as `We agreed to: ...` or `I commit to: ...`, and future-dated `memory_log` phrases can surface here. Generic non-status state fields are not commitment sources. Legacy plain markdown status blobs with ad-hoc `Next Steps:` headings remain readable but are not commitment-eligible until migrated to the canonical structure. Every surfaced signal is tied to an explicit source entry — no hidden policy, no hallucinated summaries.
 - **Two memory types** — state entries (mutable, current truth) and log entries (append-only, chronological history). A clean conceptual model that maps to how projects actually evolve.
 - **Atomic state-write preconditions** — `memory_update_status` and `memory_write` support compare-and-swap (`expected_updated_at`) so concurrent environments do not blindly overwrite each other. `memory_write` also supports `create_if_absent: true` for ledgers and other first-writer-wins state: exactly one competing writer creates the key, while losers receive a typed conflict and the winner's `current_updated_at`. For sandbox-safe dry runs, `memory_update_status` also accepts `validate_only: true`, which runs the full auth/classification/CAS/validation path and returns the normalized preview without writing.
 - **Explicit correction history** — `memory_write` and `memory_log` accept `supersedes` plus a mandatory `expected_updated_at` to create a new revision without destroying the original evidence. Normal retrieval returns only the current revision; `memory_get` can open historical UUIDs and `memory_read(as_of)` rewinds recorded correction lineage. Ordinary overwrites, patches, and legacy backfilled rows do not persist general time-travel history, so uncovered timestamps return `found:false` with `history_available:false` instead of inventing a revision.
-- **Advisory intake quality gate** — full `memory_write` and `memory_log` calls return a local quality report for duplicate keys, overlap/consolidation candidates, sparse content, tag drift, and deep namespaces. Analysis is bounded to authorized current entries, persisted internally for measurement, and never blocks the underlying write.
+- **Advisory intake quality gate** — full `memory_write` and `memory_log` calls return a local quality report for duplicate keys, overlap/consolidation candidates, sparse content, tag drift, and deep namespaces. Read-authorized reports include the visible sample count, cap, and truncation status; write-only reports omit these fields. Tag findings describe the evaluated sample. Analysis is bounded to authorized current entries, persisted internally for measurement, and never blocks the underlying write.
 - **Settled write classifications** — write-like responses return the effective stored `classification` that was resolved and persisted before the response and audit row were emitted. Optional background work still remains non-blocking, but there is no synthetic provisional classification state.
 - **Hierarchical namespaces** — `projects/website`, `people/alice`, `decisions/tech-stack`, `clients/acme`, and so on. Prefixed tags (`client:acme`, `person:alice`, `topic:ai-education`) cross-reference entries without rigid schemas.
 - **Three search modes** — keyword (FTS5), semantic (vector embeddings), and hybrid (fused via Reciprocal Rank Fusion). Semantic modes are optional and profile-dependent.
-- **Exact, bounded query pagination** — multi-page `memory_query` results use short-lived opaque cursors backed by server-side snapshots only when more than one page is needed. Cursor validity ends exactly 5 minutes after creation; physical rows are pruned at startup and periodic HTTP/stdio maintenance, at most one maintenance interval after expiry during normal runtime. Snapshots are capped per principal and globally, a caller may evict only its own oldest active snapshots, and resumed pages keep the frozen membership/order and explanation inputs while re-checking current visibility, expiry, and redaction on every page. Cursor integrity uses a per-snapshot HMAC secret, while the legacy `access_fingerprint` column stores an exact versioned canonical access-shape binding rather than a digest. Semantic `total_matched` is exact over currently retrievable candidates indexed with the active embedding model; entries without a compatible embedding are outside that candidate set. Hybrid totals are exact over the union of lexical matches and those currently retrievable semantic candidates, so an entry without an embedding can still match lexically. These are retrieval-candidate rules: server-policy canonical orientation and blocked/needs-attention entries may then be injected before final reranking, become members of the frozen result set, and count in final `total_matched`.
+- **Exact, bounded query pagination** — multi-page `memory_query` results use short-lived opaque cursors backed by server-side snapshots only when more than one page is needed. Cursor validity ends exactly 5 minutes after creation; physical rows are pruned at startup and periodic HTTP/stdio maintenance, at most one maintenance interval after expiry during normal runtime. Snapshots are capped per principal and globally, a caller may evict only its own oldest active snapshots, and resumed pages keep the frozen membership/order and explanation inputs while re-checking current visibility, expiry, and redaction on every page. Cursor integrity uses a per-snapshot HMAC secret, while the legacy `access_fingerprint` column stores an exact versioned canonical access-shape binding rather than a digest. Semantic `total_matched` is exact (unless `retrieval.candidates_truncated`) over currently retrievable candidates indexed with the exact active embedding identity; entries without a compatible embedding are outside that candidate set. Hybrid totals are exact (unless `retrieval.candidates_truncated`) over the union of lexical matches and those currently retrievable semantic candidates, so an entry without an embedding can still match lexically. These are retrieval-candidate rules: server-policy canonical orientation and blocked/needs-attention entries may then be injected before final reranking, become members of the frozen result set, and count in final `total_matched`. A query never fails for matching too many candidates: at most the best 500 are kept and pageable, `retrieval.candidates_truncated: true` with `retrieval.candidate_cap: 500` marks truncation on every page (`total_matched` is then a lower bound), and structural reranking only reorders the 50 best-relevance candidates.
 - **Multi-principal access control** — server-enforced namespace isolation. The owner gets full access; family members, agents, and external principals get scoped permissions. OAuth clients auto-map to principals via a trusted proxy email header. A `munin-admin` CLI manages principals, devices, and service tokens.
 - **Outcome-aware retrieval** — Munin observes what the assistant does after each retrieval (opened a result? wrote in the namespace? reformulated the query?) and accumulates per-entry signals over time. Inspectable via `memory_insights`; explicit feedback via `memory_retrieval_feedback`.
 - **Cursorable change feed + provenance** — `memory_history` distinguishes newest-first browsing (`older_cursor`, `has_older`) from ascending sync (`cursor`, `next_cursor`, `has_newer`). The initial newest-first page emits the forward watermark (`sync_cursor`, or `0` for an empty feed); older pages return `sync_cursor: null`, and sync pages preserve or advance the numeric watermark. Entries and audits carry actor provenance.
@@ -39,7 +39,7 @@ Munin is more than a key-value store for AI. The features are designed around ho
 - **Dual auth** — Bearer token (simple) + OAuth 2.1 with dynamic client registration and PKCE (for web and mobile clients).
 - **Two transports** — stdio (local) and Streamable HTTP (network).
 
-Twenty-four MCP tools in total. The compact checked inventory is in [AGENTS.md](AGENTS.md#mcp-tools-exposed).
+Twenty-five MCP tools in total. The compact checked inventory is in [AGENTS.md](AGENTS.md#mcp-tools-exposed).
 
 ## What it looks like in practice
 
@@ -122,7 +122,7 @@ No full rewrite is recommended as the first move: keep the MCP and SQLite contra
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22+ (Node 24 LTS preferred)
 - npm
 
 ### Canonical five-minute path
@@ -193,7 +193,7 @@ the exact rule; if it only writes state keys directly in one namespace, omit the
 
 ### Connect from an OAuth-capable client
 
-When running in HTTP mode, the server exposes OAuth 2.1 endpoints. Configure your MCP client with the server URL and the OAuth flow handles authentication automatically. For public deployments, OAuth consent is now fail-closed: you must configure a trusted proxy-authenticated header/value pair for `/authorize` and `/authorize/approve`, or the server will refuse to serve public consent. See the configuration below and the route/provider contracts in `src/index.ts` and `src/oauth.ts` for details.
+When running in HTTP mode, the server exposes OAuth 2.1 endpoints. Configure your MCP client with the server URL and the OAuth flow handles authentication automatically. For public deployments, `/authorize` and `/authorize/approve` require the configured trusted proxy header/value pair. If `MUNIN_OAUTH_IDENTITY_HEADER` is configured, the request must also include an email that resolves to one active principal, including the owner; that identity header never replaces the proxy gate. Loopback owner consent is available only when the issuer URL is local and the request connects directly over loopback.
 
 ## Configuration
 
@@ -210,25 +210,71 @@ All configuration is via environment variables. Copy `.env.example` for a starti
 | `MUNIN_RATE_LIMIT_GLOBAL_MAX` | `300` | Process-wide MCP admission backstop per window |
 | `MUNIN_RATE_LIMIT_WINDOW_MS` | `60000` | Continuous-refill admission window in milliseconds |
 | `MUNIN_RATE_LIMIT_MAX_CALLERS` | `1000` | Maximum independently tracked caller buckets; overflow remains capped |
+| `MUNIN_ACCESS_LOG_MODE` | `summary` | HTTP request log to stderr: `summary` aggregates successful and rate-limited requests into one `access_summary` line per interval; `verbose` writes one line per request |
+| `MUNIN_ACCESS_LOG_INTERVAL_MS` | `60000` | Summary interval in milliseconds (clamped to 1000–3600000) |
+| `MUNIN_ACCESS_LOG_SLOW_MS` | `5000` | Requests at or above this duration are logged individually; `0` disables slow-request lines |
+| `MUNIN_ACCESS_LOG_MAX_INDIVIDUAL` | `20` | Individual lines (errors other than 429, slow requests) allowed per interval for each source (client id, or the shared unauthenticated source) and class (5xx or other), with a total ceiling of five times this value; overflow is counted as `suppressedIndividual` |
 | `MUNIN_MEMORY_DB_PATH` | `~/.munin-memory/memory.db` | Database file location |
 | `MUNIN_PROFILE` | — | Optional hardware preset: `zero-appliance`, `zero-plus`, or `full-node` |
+| `MUNIN_TOOL_PROFILE` | `full` | `core` exposes only the eight everyday tools; a comma-separated list selects an explicit set. This roughly halves the tool list re-sent with every model request. |
+| `MUNIN_RESPONSE_MODE` | `full` | `compact` drops redundant metadata from query, orient and write responses. Content, safety flags and degradation signals are kept. |
+| `MUNIN_QUERY_PREVIEW` | `prefix` | `match` shows a same-length `memory_query` preview window around the best literal match of the query instead of the first 500 chars, and adds `content_preview_offset`. Ranking and returned entries are unchanged. |
 | `MUNIN_EMBEDDINGS_ENABLED` | `true` | Enable semantic search |
 | `MUNIN_EMBEDDINGS_MODEL` | profile-dependent; otherwise `Xenova/bge-small-en-v1.5` | Local embedding model |
+| `MUNIN_EMBEDDINGS_REVISION` | built-in BGE/MiniLM commit pins | Immutable 40-character Hugging Face commit SHA; required for custom models |
 | `MUNIN_SEMANTIC_ENABLED` | `true` | Allow semantic search requests |
 | `MUNIN_HYBRID_ENABLED` | `true` | Enable hybrid search (FTS5 + vector) |
 | `MUNIN_OAUTH_ISSUER_URL` | `http://localhost:3030` | OAuth issuer (set to your public URL) |
 | `MUNIN_OAUTH_CLIENT_SECRET_KEY` | — | Optional dedicated key for encrypting confidential OAuth client secrets at rest; defaults to `MUNIN_API_KEY` |
 | `MUNIN_OAUTH_TRUSTED_USER_HEADER` | — | Trusted header name required for public OAuth consent |
 | `MUNIN_OAUTH_TRUSTED_USER_VALUE` | — | Exact trusted header value required for public OAuth consent |
-| `MUNIN_OAUTH_ALLOW_LOCALHOST_CONSENT` | `true` | Allow consent on loopback-only local development |
+| `MUNIN_OAUTH_IDENTITY_HEADER` | — | Optional trusted-proxy header containing the authenticated user's email; requires the trusted header/value gate and must resolve to one active principal |
+| `MUNIN_OAUTH_ALLOW_LOCALHOST_CONSENT` | `true` | Allow consent from direct loopback connections when the issuer URL is local |
 | `MUNIN_OWNER_ALIASES` | legacy compatibility alias | Optional comma-separated owner names recognized by orientation and injection checks |
 | `MUNIN_OWNER_PROFILE_NAMESPACE` | `people/owner` | Canonical owner-profile namespace; lookup falls back to existing `people/magnus` data |
 
 See `.env.example` for the full list.
 
+Embedding compatibility uses a versioned identity containing the model revision,
+effective dtype, dimensions, pooling, normalization, preprocessing, installed
+Transformers/ONNX versions, CPU provider, platform and architecture. Changing any
+identity field causes the background worker to re-embed entries. Legacy vectors
+without an identity are also re-embedded; they are never treated as compatible.
+Writes remain independent of this work. Until compatible vectors exist, semantic
+search can have no candidates; hybrid search still includes lexical matches.
+Invalid custom-model revisions or unavailable runtime metadata disable embeddings
+and requests explicitly fall back to lexical search.
+Model IDs must be Hugging Face `owner/repository` IDs. Unversioned local model
+directories and URLs are unsupported; `MUNIN_EMBEDDINGS_LOCAL_ONLY=true` reloads
+only the pinned revision from the filesystem cache.
+
+Before rollout, audit an existing database or snapshot without migrations, model
+loads or writes:
+
+```bash
+node --import tsx scripts/embedding-compatibility.ts --db /absolute/path/to/snapshot.db
+```
+
+Run the preview with the intended model/revision/dtype and runtime installed. Its
+counts include compatible vectors, incompatible/unknown vectors and the total
+re-embedding backlog. `memory_health` exposes the same identity and compatible
+coverage. The preview does not start the worker. See
+[embedding compatibility](docs/embedding-compatibility.md) for migration and
+recovery details.
+
 ## Credential storage (MCP bridge)
 
 The stdio-to-HTTP bridge (`dist/bridge.js`) needs a Bearer token and optionally Cloudflare Access client credentials to talk to a remote Munin server. MCP clients typically pass these via env vars in their config file, which means the secrets end up in plaintext on disk (often `0644`, syncable to dotfile repos, easy to screenshot).
+
+Legacy clients still invoking `scripts/stdio-bridge.mjs` should set
+`MUNIN_REMOTE_URL` to the final HTTP(S) MCP endpoint, without URL userinfo. That
+standalone script follows at most five 307/308 redirects within the exact same
+origin (scheme, hostname and port), preserving the POST or DELETE method and
+body. It rejects 301/302/303 redirects, origin changes, URL userinfo and invalid
+redirect targets; use the final endpoint instead of a login or redirect URL.
+This policy applies to session cleanup as well as message forwarding. To migrate,
+run `npm run build` and point the client's command at `dist/bridge.js`; the same
+endpoint and credential environment variables are supported.
 
 **Recommended: store secrets in a `chmod 600` JSON file, not in your MCP client config.**
 
@@ -252,6 +298,43 @@ MUNIN_REMOTE_URL = "https://munin.example.com/mcp"
 MUNIN_CREDENTIALS_FILE = "/Users/you/.config/munin/credentials.json"
 ```
 
+Claude Desktop uses the same pattern. Merge this entry into the `mcpServers`
+object of `claude_desktop_config.json` (on macOS,
+`~/Library/Application Support/Claude/claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "munin-memory": {
+      "command": "node",
+      "args": ["/absolute/path/to/munin-memory/dist/bridge.js"],
+      "env": {
+        "MUNIN_REMOTE_URL": "https://munin.example.com/mcp",
+        "MUNIN_CREDENTIALS_FILE": "/Users/you/.config/munin/credentials.json"
+      }
+    }
+  }
+}
+```
+
+> [!WARNING]
+> **Do not pass Munin credentials to `mcp-remote` (or any other launcher) with
+> `--header`.** A setup such as
+> `"args": ["mcp-remote", "https://munin.example.com/mcp", "--header", "Authorization: Bearer <token>"]`
+> (or `CF-Access-Client-Secret: <secret>`) places the secret in the process
+> argument list. On the same machine, any local process — including a coding
+> agent that runs `ps aux`, `pgrep -fa` or reads `/proc/<pid>/cmdline` — can read
+> it, and an agent's command output can then land in transcripts and request
+> logs. Rotating the credential afterwards does not undo that exposure.
+> The same applies whenever a shell or wrapper script expands a variable into the
+> header before starting the process (for example
+> `mcp-remote … --header "Authorization: Bearer $MUNIN_AUTH_TOKEN"` in a shell):
+> the expanded value is what ends up in argv. Use the bundled bridge with `MUNIN_CREDENTIALS_FILE` as shown above,
+> so the secret is read from a `0600` file at runtime and never appears on a
+> command line. If a client still uses `mcp-remote` with header credentials,
+> migrate it and rotate the exposed bearer token and Cloudflare Access service
+> token.
+
 The bridge refuses to read a credentials file that is group- or world-accessible — fix perms with `chmod 600`. If both the file and inline env vars are set, the file wins and a stderr warning lists the env vars that were ignored.
 
 All three fields are optional; omit `cf_client_id` / `cf_client_secret` if you don't use Cloudflare Access. Rotate the Bearer token at a cadence that fits your threat model — once a quarter is a reasonable default for a personal deployment.
@@ -273,6 +356,76 @@ budget, and 250 ms maximum jitter. Override these with
 `MUNIN_BRIDGE_RATE_LIMIT_RETRIES`, `MUNIN_BRIDGE_RATE_LIMIT_MAX_WAIT_MS`, and
 `MUNIN_BRIDGE_RATE_LIMIT_JITTER_MS`. Authentication failures (401/403) and other
 HTTP failures are never retried by this path.
+
+Thrown network errors are reported with a sanitised cause summary: an error code, an
+allowlisted syscall and a fixed description from a constant table (for example
+`ECONNREFUSED connect: connection refused`). Cause-message free text is excluded
+from that summary; original SDK, HTTP and body error messages can still be retained.
+Only read-only requests (non-`tools/call` messages and an allowlist of read tools) are
+retried after thrown network failures: up to five times with backoff of about
+0.25, 1, 2, 4 and 8 seconds plus up to 250 ms jitter, within a 20-second total
+backoff budget and the request timeout. That window lets the bridge's MCP
+`initialize` handshake ride out a short connectivity gap, such as a laptop waking
+or Wi-Fi reconnecting, instead of leaving the client's server marked failed. Override
+with `MUNIN_BRIDGE_NETWORK_RETRIES` (0–10) and `MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS`
+(up to 60000). Writes are never retried automatically after a
+thrown network failure, because no network error proves the server did not apply the
+request. The server-marked `admission-v1` 429 path above remains retryable because it
+rejects before execution. A write that fails reports what is known: when the chain
+proves the failure happened while connecting, the error says the request was most
+likely not applied; otherwise it says it may or may not have been applied. Either way,
+use keyed recovery below when supported, or check with `memory_read` or `memory_history` before repeating it. The same guidance
+(and the request id) is added when a write's JSON response body cannot be read or an
+HTTP error occurs. Servers advertising write recovery use JSON responses so the bridge also observes response-body failures. Older SSE servers can still report asynchronous stream errors outside this guidance.
+The bridge's own timeout is never retried. Each request carries an
+`X-Munin-Request-Id` header (reused across retries) that appears in bridge errors
+and network retry and failure stderr logs; the server logs it as `requestId` when
+well-formed and otherwise ignores it.
+
+### Recovering a write after a lost response
+
+`memory_write`, `memory_log`, and `memory_update_status` accept an optional UUID
+`idempotency_key`. Generate it before sending a write and retain the complete
+arguments until its outcome is known. If the response is lost, call the same tool
+with exactly the same arguments and key. The server either applies an uncommitted
+operation once, or returns the original committed outcome metadata with
+`idempotency_replayed:true`. A first success includes `idempotency_replayed:false`.
+
+Keys belong to the authenticated principal. Reusing one with another tool,
+namespace, or arguments returns `idempotency_conflict`. JSON object property order
+and UUID letter case are ignored; array order and omitted versus explicit values
+are preserved. A new intentional operation needs a new key. A dry run
+(`validate_only:true`) validates normally and never reserves a key.
+
+The write and its receipt commit in one SQLite transaction. Replay skips stale
+CAS and correction checks because it retrieves an already committed operation.
+It returns original identifiers, status and timestamps. `entry_available` reports
+whether the original entry still exists; `entry_changed` also marks superseded
+revisions. Classification checks include the successor chain. It does not return cached
+content, status sections, intake reports or hints; read current memory separately.
+Namespace write access, classification and the caller's current visibility ceiling
+are checked again. Revoked access does not grant receipt access.
+
+Receipts retain only principal/key, an argument hash and minimal outcome metadata.
+They have no expiry and survive entry deletion, so replay cannot recreate deleted
+memory. They are included in database backups. Restoring a backup from before an
+operation also loses its receipt; recovery cannot deduplicate operations outside
+the restored database history. Receipt metadata persists after content deletion.
+
+A compatible bridge learns support from the authenticated HTTP response header
+`X-Munin-Write-Replay: v1`, then adds a UUID to supported writes that lack one.
+It preserves explicit keys and excludes read calls, notifications and dry runs.
+When a keyed write fails, the error includes the key and same-argument recovery
+instructions. If the response no longer confirms support, the error still retains
+the key and asks the caller to verify server support before repeating the write.
+It never automatically retries writes after network errors. Old
+servers without the capability header receive no automatically injected key.
+`memory_status.features.idempotent_writes` also exposes server support.
+
+Stateless HTTP requests still use a fresh server and transport per POST. JSON
+responses let the bridge surface a lost or unreadable response body as a failed
+request. This provides safe outcome recovery; the historical production network
+failure's cause has not been established.
 
 ## Grimnir ecosystem
 
@@ -296,10 +449,13 @@ The included deployment path is a generic systemd-oriented starting point:
 1. **Deploy the code** — `./scripts/deploy-rpi.sh <your-pi-hostname>`
 2. **Install the systemd service** — see `munin-memory.service` as a template
 3. **Set up a reverse proxy** — Cloudflare Tunnel, Tailscale, WireGuard, nginx, or whatever fits your setup
-4. **Configure OAuth** — set `MUNIN_OAUTH_ISSUER_URL` to your public domain and configure `MUNIN_OAUTH_TRUSTED_USER_HEADER` + `MUNIN_OAUTH_TRUSTED_USER_VALUE` so browser consent is only available to your authenticated user
+4. **Configure OAuth** — set `MUNIN_OAUTH_ISSUER_URL` to your public domain and configure `MUNIN_OAUTH_TRUSTED_USER_HEADER` + `MUNIN_OAUTH_TRUSTED_USER_VALUE` as the trusted proxy gate. For multi-principal consent, also set `MUNIN_OAUTH_IDENTITY_HEADER` to the proxy-authenticated user's email header.
 
 The script renders the placeholders in `munin-memory.service`, refuses to deploy
-over an existing Git checkout, and does not copy `.env` or database files. Review
+over an existing Git checkout, and does not copy `.env` or database files. It
+deploys only from a clean git tree and records the deployed SHA in
+`~/munin-memory/.deployed-commit` after the service restarts
+(`MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and marks the value `-dirty`). Review
 the service user, paths, reverse-proxy trust boundary, and backup location for your
 host before enabling it.
 
@@ -370,7 +526,7 @@ npm run test:watch    # Watch mode
 
 Early-stage open source and intended for technically comfortable self-hosters.
 
-Available today: 24 MCP tools, background consolidation through OpenRouter or a
+Available today: 25 MCP tools, background consolidation through OpenRouter or a
 compatible local endpoint, lifecycle and retrospective views, multi-principal
 authorization, OAuth and service tokens, retrieval signals, and encrypted backup
 helpers. The constrained profile has been validated under cgroup memory limits on
