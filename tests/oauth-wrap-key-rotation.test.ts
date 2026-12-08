@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDatabase } from "../src/db.js";
 import { MuninClientsStore, deriveClientSecretWrapKey, rewrapClientSecrets } from "../src/oauth.js";
-import { handleOAuthClientsRemove, handleOAuthClientsRewrap, parseArgs, removeOAuthClient } from "../src/admin-cli.js";
+import { handleOAuthClientsRemove, handleOAuthClientsRewrap, openDb, parseArgs, rejectMisplacedDryRun, removeOAuthClient } from "../src/admin-cli.js";
 import { createTestStorage } from "./helpers/test-storage.js";
 
 const STORAGE = createTestStorage("oauth-wrap-rotation");
@@ -390,5 +390,34 @@ describe("rewrap and remove CLI output", () => {
     }
     expect(JSON.parse(c.out[0])).toMatchObject({ oauthClientId: "p1", removed: true, clientRowDeleted: true });
     expect(c.out[1]).toMatch(/^Removed OAuth client p2: .*registration deleted$/);
+  });
+});
+
+describe("admin CLI guards for rewrap and purge", () => {
+  it("allows --dry-run and --purge only on their own commands", () => {
+    const parse = (...a: string[]) => parseArgs(["node", "x", ...a]);
+    expect(() => rejectMisplacedDryRun(parse("oauth-clients", "rewrap-secrets", "--dry-run"))).not.toThrow();
+    expect(() => rejectMisplacedDryRun(parse("oauth-clients", "remove", "c", "--purge"))).not.toThrow();
+    expect(() => rejectMisplacedDryRun(parse("oauth-clients", "remove", "c", "--dry-run"))).toThrow(/--dry-run is only supported/);
+    expect(() => rejectMisplacedDryRun(parse("oauth-clients", "list", "--purge"))).toThrow(/--purge is only supported/);
+  });
+
+  it("opens read-only without creating or migrating a database", () => {
+    const d = mkdtempSync(join(tmpdir(), "wrapro-"));
+    try {
+      expect(() => openDb(join(d, "missing.db"), false, true)).toThrow();
+      const path = join(d, "m.db");
+      initDatabase(path).close();
+      const ro = openDb(path, false, true);
+      try {
+        expect(ro.readonly).toBe(true);
+        expect(() => ro.prepare("DELETE FROM oauth_clients").run()).toThrow(/readonly/);
+      } finally {
+        ro.close();
+      }
+      expect(() => openDb(join(d, "absent.db"), false)).toThrow(/Database not found/);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   });
 });

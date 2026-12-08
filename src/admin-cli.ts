@@ -1201,7 +1201,7 @@ Global flags:
 // Command handlers
 // ---------------------------------------------------------------------------
 
-function openDb(dbPath: string | undefined, init: boolean, readOnly = false): Database.Database {
+export function openDb(dbPath: string | undefined, init: boolean, readOnly = false): Database.Database {
   const resolved = resolveDbPath(dbPath);
   if (readOnly) {
     // Dry runs must not migrate, switch journal mode or fix permissions. Like
@@ -2126,7 +2126,7 @@ function dispatchPrincipals(
   }
 }
 
-function rejectMisplacedDryRun(parsed: ParsedArgs): void {
+export function rejectMisplacedDryRun(parsed: ParsedArgs): void {
   if (parsed.flags.has("--dry-run") && !(parsed.resource === "oauth-clients" && parsed.command === "rewrap-secrets")) {
     throw new Error("--dry-run is only supported by 'oauth-clients rewrap-secrets'.");
   }
