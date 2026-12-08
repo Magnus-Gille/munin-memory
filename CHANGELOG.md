@@ -10,6 +10,18 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- `scripts/check-tls-posture.mjs` (MUNIN-458): checks a live endpoint's verified chain for ECDSA
+  P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
+  leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic
+  test with induced failures.
+- `SECURITY.md` "Cryptographic posture (post-quantum readiness)" section (MUNIN-460): primitives
+  Munin uses, deployment-dependent transport protection, recommended settings, and how to run the
+  TLS posture check.
+- Opt-in `MUNIN_QUERY_PREVIEW=match` (MUNIN-447): `memory_query` previews show a window of the
+  same 500-char budget around the best literal match of the query terms when the match lies past
+  the prefix, and report `content_preview_offset`. Ranking, returned ids and the untrusted-content
+  verdict (still taken from the full content) are unchanged; no literal match keeps the prefix.
+  On the ticket's 24-note SV/EN fixture, evidence in the preview goes from 8/24 to 24/24.
 - `docs/transport-flows.md`: public-safe table of the known network hops that carry memory content and the transport protection of each, with open post-quantum items (MUNIN-456).
 - `munin-admin --token-stdout` for `principals add`, `principals rotate-token` and `bearer rotate` (MUNIN-440): prints only the new token on stdout (everything else on stderr) so it can be piped straight into a consumer installer instead of landing in argv. It refuses a terminal stdout, `--json`, and non-agent `principals add` before any mutation, sends errors to stderr only, and exits 3 with a recovery hint if the token could not be written (redirecting to a file is not prevented).
 - `memory_write` (full writes and patches) and `memory_log` responses include `content_length` and
@@ -24,6 +36,18 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- Embedding worker claims are now owned explicitly (MUNIN-170). Migration v33 adds
+  `entries.embedding_claimed_at` and `entries.embedding_claim_token`; each claim stamps both, and
+  the generated/failed/requeue writes require the claiming worker's token, so a worker can never
+  overwrite a row another worker has reclaimed. Only claims older than 5 minutes (or legacy claims
+  with no timestamp) are reset, and that sweep now runs before every batch as well as at startup,
+  so a concurrent worker's in-flight row is no longer reset and an orphan still heals within
+  minutes without a restart.
+- `scripts/deploy-rpi.sh` now writes `~/munin-memory/.deployed-commit` (full SHA plus newline, the
+  format Grimnir's deploy uses) after a successful server restart, so drift checks see the running
+  revision (MUNIN-449). It refuses to deploy from a dirty tree (uncommitted or untracked files) or
+  from outside a git checkout; `MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and the marker then reads
+  `<sha>-dirty` or `unknown-dirty`.
 - `memory_narrative` no longer lists each log twice in its timeline (once as
   `log`, once as its `log_append` audit row). The audit row is still returned
   under `sources` with `include_sources` (MUNIN-278 item 4).
