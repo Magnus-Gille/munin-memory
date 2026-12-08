@@ -28,6 +28,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+        env:
+          # onnxruntime-node (via @huggingface/transformers) otherwise downloads
+          # unused CUDA binaries from nuget.org on linux/x64 (#414).
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Evaluate generated Swedish decisions against production ranking
         run: npm run benchmark:continuous
       - name: Publish measured or invalid report in the job summary
