@@ -10,6 +10,17 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- **Unattended generated-decision retrieval evaluation.** A seeded Swedish fact
+  generator supplies known source references without user annotation. The
+  evaluation compares raw lexical retrieval with production ranking, checks
+  gold-integrity and evidence-removal controls, reports absolute and per-variant
+  scores, and fails closed on invalid measurements or reproducible baseline
+  regressions. A GitHub workflow runs it nightly and on changes to `main` and
+  retains public-safe reports; no live memory, external model calls, or automatic
+  baseline updates are involved. The committed baseline records weak production
+  ranking on this fixture (gold first for 0 of 24 questions); `benchmark/README.md`
+  explains the two known causes.
+
 - M5 packing-quality judges now request the frozen strict JSON Schema verdict
   through the existing stdin payload; reader calls and response handling stay
   unchanged. An immutable public protocol amendment records the PEG500 remedy,
