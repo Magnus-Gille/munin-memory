@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Ledger, createMessage } from './api.mjs';
+import { CONTROLS, PEOPLE_UPDATED } from './controls-448.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '..');
@@ -19,8 +20,19 @@ const BACKEND = process.argv.includes('--backend') ? process.argv[process.argv.i
 const CODEX_MODEL = 'gpt-6.1-terra';
 // --v2 (deviation after unblinding v1): the judge also receives the SOURCE MATERIAL, because without it
 // v1 graded correct extra details as "unsupported" (0.5 + hallucinated) uniformly across all cells.
-const V2 = process.argv.includes('--v2');
-const BLIND = path.join(RES, (BACKEND === 'codex' ? 'blind-codex' : 'blind') + (V2 ? '-v2' : ''));
+// --v3 (MUNIN-448): v2 plus a neutral "Status last updated" date per project in the scale source. The
+// date comes from the corpus and the seed protocol (SEED_V2 writes each status at its project's last log
+// date; people profiles at 2026-10-20), not from any arm's output, so it reveals nothing about which
+// arm answered. Without it the judge flagged correctly cited status dates as hallucinated.
+const V3 = process.argv.includes('--v3');
+const V2 = V3 || process.argv.includes('--v2');
+const BLIND = path.join(RES, (BACKEND === 'codex' ? 'blind-codex' : 'blind') + (V3 ? '-v3' : V2 ? '-v2' : ''));
+// --only-qids N02,N10: judge only these questions (used for the targeted MUNIN-448 re-judge).
+const ONLY = process.argv.includes('--only-qids') ? new Set(process.argv[process.argv.indexOf('--only-qids') + 1].split(',')) : null;
+// --controls: add locked synthetic control answers (cells "control:*") to the blinded set, graded with
+// the real answers. Expected grades are in CONTROLS; analysis checks them after unblinding.
+const WITH_CONTROLS = process.argv.includes('--controls');
+
 fs.mkdirSync(BLIND, { recursive: true });
 const capArg = process.argv.indexOf('--cap');
 const ledger = new Ledger(path.join(ROOT, 'results', 'ledgers'), capArg > 0 ? Number(process.argv[capArg + 1]) : 49.5, 'judge');
@@ -57,6 +69,7 @@ for (const cell of fs.readdirSync(path.join(RES, 'runs'))) {
     }
   }
 }
+if (WITH_CONTROLS) for (const [qid, cs] of Object.entries(CONTROLS)) if (items[qid]) for (const c of cs) items[qid].push({ cell: c.cell, final: c.final });
 
 const keyFile = path.join(BLIND, 'key.json');
 const key = fs.existsSync(keyFile) ? JSON.parse(fs.readFileSync(keyFile, 'utf8')) : {};
@@ -117,6 +130,7 @@ async function codexJudge(prompt) {
 const jobs = [];
 for (const [qid, answers] of Object.entries(items).sort()) {
   const q = QUESTIONS[qid];
+  if (ONLY && !ONLY.has(qid)) continue;
   // Re-judge if new answers arrived since this question was judged.
   // --force-qids N01,N02,…: re-judge these questions even if already judged (appended; last record wins).
   const force = process.argv.includes('--force-qids') ? process.argv[process.argv.indexOf('--force-qids') + 1].split(',') : [];
@@ -135,7 +149,7 @@ for (const [qid, answers] of Object.entries(items).sort()) {
   const cat = q.category;
   const rubric = RUBRIC[cat] ?? RUBRIC.default;
   const source = !V2 ? '' : q.phase === 'scale'
-    ? `SOURCE MATERIAL (everything the assistants' memory contained):\n${scale.projects.map((p) => `${p.status}\nLog:\n${p.logs.map((l) => `- ${l.date}: ${l.text}`).join('\n')}`).join('\n\n')}\n\n${scale.people.map((x) => x.text).join('\n\n')}\n\n`
+    ? `SOURCE MATERIAL (everything the assistants' memory contained):\n${scale.projects.map((p) => `${p.status}\n${V3 ? `Status last updated: ${p.logs.at(-1)?.date ?? '2026-03-01'}\n` : ''}Log:\n${p.logs.map((l) => `- ${l.date}: ${l.text}`).join('\n')}`).join('\n\n')}\n\n${scale.people.map((x) => x.text + (V3 ? `\nProfile last updated: ${PEOPLE_UPDATED}` : '')).join('\n\n')}\n\n`
     : `SOURCE MATERIAL (the user's earlier conversations, the only information the assistants were given):\n${scenario.sessions.map((s) => `<conversation date="${s.date}">\n${s.user_message}\n</conversation>`).join('\n')}\n\n`;
   const halluc = V2
     ? 'Also set stale=true if the answer presents an outdated value as current, and hallucinated=true only if it asserts a specific fact that contradicts the source material or does not appear in it. Extra details that are consistent with the source material are fine and must NOT lower the score.'
