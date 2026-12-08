@@ -819,6 +819,32 @@ describe("Codex review fixes (#187)", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["empty choices", { choices: [] }],
+    ["a choice without a message", { choices: [{ finish_reason: "stop" }] }],
+    ["null message content", { choices: [{ message: { content: null } }] }],
+  ])("treats %s as a malformed response, not a blank answer", async (_name, body) => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(body));
+    await expect(callModel({ ...base, fetchImpl, maxRetries: 0 })).rejects.toThrow(/malformed response/);
+  });
+
+  it("redacts the API key from a caught error before it is persisted", async () => {
+    const key = "sk-test-SECRET-456";
+    const dir = mkdtempSync(join(tmpdir(), "decision-provenance-run-"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const corpusPath = join(__dirname, "..", "benchmark", "decision-provenance", "corpus", "toy.json");
+      const chat = vi.fn().mockRejectedValue(new Error(`Unexpected token in JSON at position 3: {"echo":"${key}"}`));
+      const outcome = await runDecisionProvenanceEval({ corpusPath, arms: ["A"], k: 1, outDir: dir, model: "m", chat, apiKey: key });
+      const jsonl = readFileSync(outcome.paths.jsonl, "utf-8");
+      expect(jsonl).toContain("[REDACTED]");
+      expect(jsonl).not.toContain(key);
+    } finally {
+      errorSpy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("redacts the API key and bearer tokens from persisted HTTP error text", async () => {
     const key = "sk-test-SECRET-123";
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ echoed: `Authorization: Bearer ${key}`, raw: key }, 400));

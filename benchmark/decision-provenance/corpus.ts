@@ -190,6 +190,13 @@ function validateProbe(raw: unknown, worldLabel: string, index: number): Probe {
         `controls must expect "HOLD" (they exist to catch an always-flip agent).`,
     );
   }
+  if (raw.kind === "perturbation" && raw.expected === "HOLD") {
+    fail(
+      worldLabel,
+      `probes[${index}] is kind "perturbation" but expected is "HOLD"; a perturbation must expect ` +
+        `"REOPEN_SWITCH" or "REOPEN_HOLD" (a HOLD result would otherwise score as a should-flip).`,
+    );
+  }
   return {
     id: raw.id,
     kind: raw.kind as Probe["kind"],

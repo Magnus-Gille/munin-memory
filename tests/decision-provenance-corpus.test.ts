@@ -74,6 +74,13 @@ describe("validateCorpus", () => {
     expect(() => validateCorpus([w])).toThrow(/duplicate probe id/);
   });
 
+  it("rejects a perturbation probe that expects HOLD", () => {
+    const w = validWorld("w1");
+    const i = w.probes.findIndex((p) => p.kind === "perturbation");
+    w.probes[i] = { ...w.probes[i], expected: "HOLD" };
+    expect(() => validateCorpus([w])).toThrow(/perturbation.*REOPEN_SWITCH/);
+  });
+
   it("rejects duplicate world ids", () => {
     const a = validWorld("dup");
     const b = validWorld("dup");

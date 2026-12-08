@@ -334,10 +334,13 @@ async function attemptModelCall(opts: CallModelOptions): Promise<{ content: stri
 
   // Validate the shape at runtime: a 200 with an unexpected body (e.g.
   // `content: []`) must become an errored cell, not crash the whole sweep.
-  const message = (json as { choices?: unknown }).choices;
-  const first = Array.isArray(message) ? (message[0] as { message?: { content?: unknown } } | undefined) : undefined;
-  const content = first?.message?.content ?? "";
-  if (json === null || typeof json !== "object" || !Array.isArray(message) || typeof content !== "string") {
+  // `{choices: []}` or a choice without a message is an infrastructure
+  // failure too: it must not become a successful blank answer.
+  const choices = json !== null && typeof json === "object" ? (json as { choices?: unknown }).choices : undefined;
+  const first: unknown = Array.isArray(choices) ? choices[0] : undefined;
+  const msg: unknown = first !== null && typeof first === "object" ? (first as { message?: unknown }).message : undefined;
+  const content: unknown = msg !== null && typeof msg === "object" ? (msg as { content?: unknown }).content : undefined;
+  if (typeof content !== "string") {
     throw new ModelCallError(
       `Decision-provenance runner: malformed response from ${endpoint}: expected choices[0].message.content to be a string.`,
       false,
@@ -441,7 +444,9 @@ async function runOneCase(opts: RunOneCaseOptions): Promise<RunRecord> {
     });
     rawResponse = result.content;
   } catch (err) {
-    errorMessage = err instanceof Error ? err.message : String(err);
+    // Redact every caught error: a parse error can quote a response body that
+    // echoes the key, and the message is persisted to the JSONL.
+    errorMessage = redactSecrets(err instanceof Error ? err.message : String(err), opts.apiKey);
   }
   const latencyMs = Math.round((performance.now() - start) * 100) / 100;
   // A run whose call THREW (HTTP error after retries, network error) is
