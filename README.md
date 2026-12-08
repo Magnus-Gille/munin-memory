@@ -218,6 +218,7 @@ All configuration is via environment variables. Copy `.env.example` for a starti
 | `MUNIN_PROFILE` | — | Optional hardware preset: `zero-appliance`, `zero-plus`, or `full-node` |
 | `MUNIN_TOOL_PROFILE` | `full` | `core` exposes only the eight everyday tools; a comma-separated list selects an explicit set. This roughly halves the tool list re-sent with every model request. |
 | `MUNIN_RESPONSE_MODE` | `full` | `compact` drops redundant metadata from query, orient and write responses. Content, safety flags and degradation signals are kept. |
+| `MUNIN_QUERY_PREVIEW` | `prefix` | `match` shows a same-length `memory_query` preview window around the best literal match of the query instead of the first 500 chars, and adds `content_preview_offset`. Ranking and returned entries are unchanged. |
 | `MUNIN_EMBEDDINGS_ENABLED` | `true` | Enable semantic search |
 | `MUNIN_EMBEDDINGS_MODEL` | profile-dependent; otherwise `Xenova/bge-small-en-v1.5` | Local embedding model |
 | `MUNIN_EMBEDDINGS_REVISION` | built-in BGE/MiniLM commit pins | Immutable 40-character Hugging Face commit SHA; required for custom models |
@@ -296,6 +297,43 @@ Then point the bridge at the file in your MCP client config (example: `~/.codex/
 MUNIN_REMOTE_URL = "https://munin.example.com/mcp"
 MUNIN_CREDENTIALS_FILE = "/Users/you/.config/munin/credentials.json"
 ```
+
+Claude Desktop uses the same pattern. Merge this entry into the `mcpServers`
+object of `claude_desktop_config.json` (on macOS,
+`~/Library/Application Support/Claude/claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "munin-memory": {
+      "command": "node",
+      "args": ["/absolute/path/to/munin-memory/dist/bridge.js"],
+      "env": {
+        "MUNIN_REMOTE_URL": "https://munin.example.com/mcp",
+        "MUNIN_CREDENTIALS_FILE": "/Users/you/.config/munin/credentials.json"
+      }
+    }
+  }
+}
+```
+
+> [!WARNING]
+> **Do not pass Munin credentials to `mcp-remote` (or any other launcher) with
+> `--header`.** A setup such as
+> `"args": ["mcp-remote", "https://munin.example.com/mcp", "--header", "Authorization: Bearer <token>"]`
+> (or `CF-Access-Client-Secret: <secret>`) places the secret in the process
+> argument list. On the same machine, any local process — including a coding
+> agent that runs `ps aux`, `pgrep -fa` or reads `/proc/<pid>/cmdline` — can read
+> it, and an agent's command output can then land in transcripts and request
+> logs. Rotating the credential afterwards does not undo that exposure.
+> The same applies whenever a shell or wrapper script expands a variable into the
+> header before starting the process (for example
+> `mcp-remote … --header "Authorization: Bearer $MUNIN_AUTH_TOKEN"` in a shell):
+> the expanded value is what ends up in argv. Use the bundled bridge with `MUNIN_CREDENTIALS_FILE` as shown above,
+> so the secret is read from a `0600` file at runtime and never appears on a
+> command line. If a client still uses `mcp-remote` with header credentials,
+> migrate it and rotate the exposed bearer token and Cloudflare Access service
+> token.
 
 The bridge refuses to read a credentials file that is group- or world-accessible — fix perms with `chmod 600`. If both the file and inline env vars are set, the file wins and a stderr warning lists the env vars that were ignored.
 
@@ -414,7 +452,10 @@ The included deployment path is a generic systemd-oriented starting point:
 4. **Configure OAuth** — set `MUNIN_OAUTH_ISSUER_URL` to your public domain and configure `MUNIN_OAUTH_TRUSTED_USER_HEADER` + `MUNIN_OAUTH_TRUSTED_USER_VALUE` as the trusted proxy gate. For multi-principal consent, also set `MUNIN_OAUTH_IDENTITY_HEADER` to the proxy-authenticated user's email header.
 
 The script renders the placeholders in `munin-memory.service`, refuses to deploy
-over an existing Git checkout, and does not copy `.env` or database files. Review
+over an existing Git checkout, and does not copy `.env` or database files. It
+deploys only from a clean git tree and records the deployed SHA in
+`~/munin-memory/.deployed-commit` after the service restarts
+(`MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and marks the value `-dirty`). Review
 the service user, paths, reverse-proxy trust boundary, and backup location for your
 host before enabling it.
 

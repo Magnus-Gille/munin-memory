@@ -15,19 +15,70 @@ changelog is the canonical record of what moved.
   atomic (immediate transaction), idempotent, audit-logged operation (MUNIN-438). Keys come from
   `MUNIN_OAUTH_WRAP_KEY_OLD`/`MUNIN_OAUTH_WRAP_KEY_NEW` or 0600 key files, never
   argv. Runbook: `docs/oauth-wrap-key-rotation.md`.
+- `scripts/check-tls-posture.mjs` (MUNIN-458): checks a live endpoint's verified chain for ECDSA
+  P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
+  leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic
+  test with induced failures.
+- `SECURITY.md` "Cryptographic posture (post-quantum readiness)" section (MUNIN-460): primitives
+  Munin uses, deployment-dependent transport protection, recommended settings, and how to run the
+  TLS posture check.
+- Opt-in `MUNIN_QUERY_PREVIEW=match` (MUNIN-447): `memory_query` previews show a window of the
+  same 500-char budget around the best literal match of the query terms when the match lies past
+  the prefix, and report `content_preview_offset`. Ranking, returned ids and the untrusted-content
+  verdict (still taken from the full content) are unchanged; no literal match keeps the prefix.
+  On the ticket's 24-note SV/EN fixture, evidence in the preview goes from 8/24 to 24/24.
+- `docs/transport-flows.md`: public-safe table of the known network hops that carry memory content and the transport protection of each, with open post-quantum items (MUNIN-456).
+- `munin-admin --token-stdout` for `principals add`, `principals rotate-token` and `bearer rotate` (MUNIN-440): prints only the new token on stdout (everything else on stderr) so it can be piped straight into a consumer installer instead of landing in argv. It refuses a terminal stdout, `--json`, and non-agent `principals add` before any mutation, sends errors to stderr only, and exits 3 with a recovery hint if the token could not be written (redirecting to a file is not prevented).
+- `memory_write` (full writes and patches) and `memory_log` responses include `content_length` and
+  `max_content_length` (the active `MUNIN_MEMORY_MAX_CONTENT_SIZE`), and the
+  `memory_write` content schema states the default limit (MUNIN-278 item 7).
+- `memory_read` and `memory_read_batch` accept an optional positive-integer
+  `max_chars`. Longer content is cut (never splitting a surrogate pair) and the
+  entry reports `content_truncated: true` and the full `content_length`. The
+  untrusted-content verdict is taken from the full stored content and from the
+  shortened body (a cut can turn clean text into an instruction-shaped phrase);
+  either verdict wraps the shortened body in the envelope. This completes MUNIN-278 item 7.
 
 ### Changed
+
 
 - The server now logs a one-time warning when the OAuth client-secret wrap key
   falls back to `MUNIN_API_KEY` (no dedicated `MUNIN_OAUTH_CLIENT_SECRET_KEY`).
 
 ### Fixed
 
+- Embedding worker claims are now owned explicitly (MUNIN-170). Migration v33 adds
+  `entries.embedding_claimed_at` and `entries.embedding_claim_token`; each claim stamps both, and
+  the generated/failed/requeue writes require the claiming worker's token, so a worker can never
+  overwrite a row another worker has reclaimed. Only claims older than 5 minutes (or legacy claims
+  with no timestamp) are reset, and that sweep now runs before every batch as well as at startup,
+  so a concurrent worker's in-flight row is no longer reset and an orphan still heals within
+  minutes without a restart.
+- `scripts/deploy-rpi.sh` now writes `~/munin-memory/.deployed-commit` (full SHA plus newline, the
+  format Grimnir's deploy uses) after a successful server restart, so drift checks see the running
+  revision (MUNIN-449). It refuses to deploy from a dirty tree (uncommitted or untracked files) or
+  from outside a git checkout; `MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and the marker then reads
+  `<sha>-dirty` or `unknown-dirty`.
+- `memory_narrative` no longer lists each log twice in its timeline (once as
+  `log`, once as its `log_append` audit row). The audit row is still returned
+  under `sources` with `include_sources` (MUNIN-278 item 4).
+- `memory_extract` with an exact, writable `namespace_hint` returns only that
+  namespace in `candidate_namespaces` instead of adding unrelated tracked
+  namespaces that matched conversation terms (MUNIN-278 item 5). A hint the
+  principal cannot write still falls back to inference.
 - Server instructions and tool definitions no longer name tools the active
   `MUNIN_TOOL_PROFILE` disables (MUNIN-437). Under `core`, the fallback guidance
   and the `memory_orient` description pointed at `memory_status` and
   `memory_resume`, which answered `tool_not_enabled`. The text now follows the
   enabled set; the `full` profile is unchanged. A test checks every profile shape.
+
+### Documentation
+
+- README warns against passing the Munin bearer token or Cloudflare Access
+  credentials to `mcp-remote` (or any launcher) with `--header`, because the
+  values become visible in the process argument list. It adds a Claude Desktop
+  example that uses `dist/bridge.js` with `MUNIN_CREDENTIALS_FILE` instead
+  (MUNIN-439).
 
 ## [0.7.3] — 2026-11-14
 

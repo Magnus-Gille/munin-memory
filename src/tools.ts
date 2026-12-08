@@ -1259,6 +1259,7 @@ function serializeEntry(
   entry: ReturnType<typeof parseEntry>,
   toolName: string,
   sessionId?: string,
+  maxChars?: number,
 ): { response: Record<string, unknown>; redacted: boolean; untrusted: boolean } {
   const policy = readPolicy(db, ctx, entry, toolName, sessionId);
   if (policy.redactedResponse) {
@@ -1287,8 +1288,42 @@ function serializeEntry(
       response.superseded_by = lineage.superseded_by;
     }
   }
-  applyUntrustedEnvelope(response, entry.content, entry.tags, policy.untrusted);
-  return { response, redacted: false, untrusted: policy.untrusted };
+  // max_chars (MUNIN-278 item 7): the trust verdict above is taken from the
+  // FULL content; only the emitted body is shortened, and the untrusted
+  // envelope wraps the shortened body so its delimiters survive.
+  // The cut itself can also produce a flagged phrase from text that is clean in
+  // full (e.g. "...instructionsXYZ" cut to "...instructions"), so the shortened
+  // body is scanned too and either verdict wraps it.
+  let emittedContent = entry.content;
+  let untrusted = policy.untrusted;
+  if (maxChars !== undefined && entry.content.length > maxChars) {
+    emittedContent = truncateUtf16Safe(entry.content, maxChars);
+    response.content = emittedContent;
+    response.content_truncated = true;
+    response.content_length = entry.content.length;
+    untrusted = untrusted || shouldWrapAsUntrusted(emittedContent, entry.tags);
+  }
+  applyUntrustedEnvelope(response, emittedContent, entry.tags, untrusted);
+  return { response, redacted: false, untrusted };
+}
+
+/** Cut to at most `maxChars` UTF-16 units without splitting a surrogate pair. */
+function truncateUtf16Safe(text: string, maxChars: number): string {
+  let end = Math.min(maxChars, text.length);
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/** Validate the optional read-path `max_chars`; undefined means no limit. */
+function parseMaxChars(value: unknown): { ok: true; value?: number } | { ok: false; error: string } {
+  if (value === undefined) return { ok: true };
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    return { ok: false, error: "max_chars must be a positive integer." };
+  }
+  return { ok: true, value };
 }
 
 function appendStatusPreviewContent(
@@ -1610,12 +1645,17 @@ function formatQueryResult(
   // Trust verdict from FULL content (not the truncated preview) so a payload past
   // the preview window still flags AND marks the emitted preview (#152, Codex).
   const previewUntrusted = shouldWrapAsUntrusted(entry.content, parsed.tags);
+  // Opt-in match-near window (MUNIN-447): same length as the prefix, never
+  // changes ranking or which entries are returned.
+  const nearMatch = queryLower && queryPreviewMode() === "match"
+    ? matchPreview(entry.content, queryLower)
+    : null;
   const result: QueryResult = {
     id: entry.id,
     namespace: entry.namespace,
     key: entry.key,
     entry_type: entry.entry_type,
-    content_preview: safenPreview(contentPreview(entry.content), parsed.tags, previewUntrusted).text,
+    content_preview: safenPreview(nearMatch?.text ?? contentPreview(entry.content), parsed.tags, previewUntrusted).text,
     tags: parsed.tags,
     created_at: entry.created_at,
     updated_at: entry.updated_at,
@@ -1625,6 +1665,9 @@ function formatQueryResult(
     classification: entry.classification,
     provenance: buildProvenance(entry.agent_id, entry.owner_principal_id),
   };
+  if (nearMatch) {
+    result.content_preview_offset = nearMatch.offset;
+  }
   if (isEntryExpired(entry)) {
     result.expired = true;
   }
@@ -2175,6 +2218,7 @@ import {
   type TrackedStatusAssessment,
 } from "./internal/reranker.js";
 import { compactToolResponseText, isToolEnabled, resolveResponseMode, resolveToolProfile, type ToolProfile } from "./surface.js";
+import { matchPreview, queryPreviewMode } from "./match-preview.js";
 const DEFAULT_ORIENT_DETAIL: OrientDetail = "compact";
 const DEFAULT_ORIENT_RESPONSE_CHARACTER_BUDGET = 24_000;
 const MIN_ORIENT_RESPONSE_CHARACTER_BUDGET = 4_000;
@@ -3327,6 +3371,11 @@ function resolveExtractNamespace(
       params.namespace_hint.trim(),
       `Skipped namespace_hint ${params.namespace_hint.trim()} because the current principal cannot write there.`,
     );
+    // An exact, writable hint is the caller's answer. Adding unrelated tracked
+    // namespaces only invites accidental cross-project writes (MUNIN-278 item 5).
+    if (candidateNamespaces.length > 0) {
+      return { primaryNamespace: candidateNamespaces[0], candidateNamespaces, warnings };
+    }
   }
 
   const scopeFromProject = resolveResumeScope({
@@ -5201,7 +5250,13 @@ function buildNarrativeTimeline(
     });
   }
 
+  // A log already appears once as category "log"; its log_append audit row
+  // describes the same event and would read as a duplicate (MUNIN-278 item 4).
+  // The audit row stays available through include_sources.
+  const timelineLogIds = new Set(logs.map((entry) => entry.id));
+
   for (const entry of history) {
+    if (entry.action === "log_append" && entry.entry_id !== null && timelineLogIds.has(entry.entry_id)) continue;
     // Resolve trust from the SOURCE entry's full content + tags when entry_id
     // still resolves (#152 round 2 / Codex finding 2); falls back to scan-only.
     const safeDetail = safenAuditDetail(db, entry.entry_id, entry.detail ?? `${entry.action} ${entry.key ?? "namespace"}`, 180);
@@ -6995,6 +7050,9 @@ const VALID_FROM_DESCRIPTION =
 
 const SCOPED_NAMESPACE_DESCRIPTION = "Namespace or prefix; prefix filters may end with '/'.";
 
+// Self-describing name; the tool descriptions say what it does (tool-surface budget).
+const MAX_CHARS_SCHEMA = { type: "integer", minimum: 1 };
+
 const TOOL_DEFINITIONS = [
   {
     name: "memory_orient",
@@ -7276,7 +7334,7 @@ const TOOL_DEFINITIONS = [
         key: keySchema("Short slug such as `status`, `architecture` or `preferences`."),
         content: {
           type: "string",
-          description: "Markdown content. Be specific; write for your future self.",
+          description: "Markdown content. Be specific; write for your future self. Max 100k chars by default.",
         },
         tags: tagsArraySchema(
           "Optional freeform tags (array, not a comma-separated string). Status lifecycle: `active`, `blocked`, `completed`, `stopped`, `maintenance`, `archived` (`done`, `paused`, `inactive` normalize). Reuse `decision`, `architecture`, `preference`, `milestone`, `convention`, `bug`, `feature`, `research`, and prefixed forms like `client:acme`, `topic:auth`, `source:external`.",
@@ -7406,7 +7464,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "memory_read",
     description:
-      "Read one state entry by namespace and key: full content, tags, timestamps and classification. `as_of` returns the revision valid at a past instant; this is reliable across `supersedes` correction lineage, while ordinary overwrites may return found:false with history_available:false.",
+      "Read one state entry by namespace and key: content, tags, timestamps and classification; `max_chars` caps content. `as_of` returns the revision valid at a past instant; reliable across `supersedes` correction lineage, while ordinary overwrites may return found:false with history_available:false.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -7417,6 +7475,7 @@ const TOOL_DEFINITIONS = [
           description:
             "ISO 8601 instant. Future times are rejected, except the exact visible current valid_from/updated_at boundary echoed from a server response; hidden boundaries are rejected.",
         },
+        max_chars: MAX_CHARS_SCHEMA,
       },
       required: ["namespace", "key"],
     },
@@ -7424,7 +7483,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "memory_read_batch",
     description:
-      "Read several state entries in one call; results (found or not) keep input order. Use instead of sequential `memory_read` calls.",
+      "Read several state entries in one call; results (found or not) keep input order; `max_chars` caps each content. Use instead of sequential `memory_read` calls.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -7439,6 +7498,7 @@ const TOOL_DEFINITIONS = [
             required: ["namespace", "key"],
           },
         },
+        max_chars: MAX_CHARS_SCHEMA,
       },
       required: ["reads"],
     },
@@ -10805,6 +10865,10 @@ export function registerTools(
                 }
 
                 const patchedResponse: Record<string, unknown> = { status: "patched", id: patchResult.id, namespace, key, updated_at: patchResult.updated_at, hint: hintPatch };
+                if (patchedEntry) {
+                  patchedResponse.content_length = patchedEntry.content.length;
+                  patchedResponse.max_content_length = maxContentSize;
+                }
                 const patchWarnings: string[] = [];
                 if (patchReservedRemoved.length > 0) {
                   patchWarnings.push(`Removed reserved tag(s): ${patchReservedRemoved.join(", ")}`);
@@ -11009,6 +11073,8 @@ export function registerTools(
                 namespace,
                 key,
                 updated_at: result.updated_at,
+                content_length: content.length,
+                max_content_length: maxContentSize,
                 classification: result.classification,
                 valid_from: result.status === "superseded" ? result.valid_from : undefined,
                 supersedes: result.status === "superseded" ? result.supersedes : undefined,
@@ -11407,7 +11473,11 @@ export function registerTools(
 
           case "memory_read": {
             const handleMemoryRead = async () => {
-              const { namespace, key, as_of } = args as unknown as ReadParams;
+              const { namespace, key, as_of, max_chars } = args as unknown as ReadParams;
+              const maxChars = parseMaxChars(max_chars);
+              if (!maxChars.ok) {
+                return errResult("read", "validation_error", maxChars.error);
+              }
               const nsCheck = validateNamespace(namespace);
               if (!nsCheck.valid) {
                 return errResult("read", "validation_error", nsCheck.error!);
@@ -11443,7 +11513,7 @@ export function registerTools(
                 const parsed = parseEntry(entry);
                 // Unified read gate (#154): classification redaction + untrusted
                 // envelope in one call. Redaction is logged as a side effect.
-                const gate = serializeEntry(db, ctx, parsed, "memory_read", sessionId);
+                const gate = serializeEntry(db, ctx, parsed, "memory_read", sessionId, maxChars.value);
                 if (gate.redacted) {
                   return okResult("read", { found: true, ...gate.response });
                 }
@@ -11511,7 +11581,11 @@ export function registerTools(
 
           case "memory_read_batch": {
             const handleMemoryReadBatch = async () => {
-              const { reads } = args as unknown as ReadBatchParams;
+              const { reads, max_chars } = args as unknown as ReadBatchParams;
+              const maxChars = parseMaxChars(max_chars);
+              if (!maxChars.ok) {
+                return errResult("read_batch", "validation_error", maxChars.error);
+              }
               if (!Array.isArray(reads) || reads.length === 0) {
                 return errResult("read_batch", "validation_error", "reads must be a non-empty array of {namespace, key} pairs.");
               }
@@ -11530,7 +11604,7 @@ export function registerTools(
                 const entry = readState(db, ns, k);
                 if (entry) {
                   const parsed = parseEntry(entry);
-                  const gate = serializeEntry(db, ctx, parsed, "memory_read_batch", sessionId);
+                  const gate = serializeEntry(db, ctx, parsed, "memory_read_batch", sessionId, maxChars.value);
                   if (gate.redacted) {
                     return { found: true, ...gate.response };
                   }
@@ -12680,6 +12754,8 @@ export function registerTools(
                 namespace,
                 timestamp: "timestamp" in result ? result.timestamp : result.updated_at,
                 timestamp_local: toLocalDisplay("timestamp" in result ? result.timestamp : result.updated_at),
+                content_length: content.length,
+                max_content_length: maxContentSize,
                 classification: result.classification,
                 valid_from: "valid_from" in result ? result.valid_from : undefined,
                 supersedes: "supersedes" in result ? result.supersedes : undefined,

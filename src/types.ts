@@ -37,6 +37,8 @@ export interface Entry {
   embedding_status: EmbeddingStatus;
   embedding_model: string | null;
   embedding_identity?: string | null;
+  embedding_claimed_at?: string | null;
+  embedding_claim_token?: string | null;
 }
 
 // Parsed entry with tags as array
@@ -81,10 +83,12 @@ export interface ReadParams {
   namespace: string;
   key: string;
   as_of?: string;
+  max_chars?: unknown;
 }
 
 export interface ReadBatchParams {
   reads: Array<{ namespace: string; key: string }>;
+  max_chars?: unknown;
 }
 
 export interface GetParams {
@@ -386,6 +390,8 @@ export interface QueryResult {
   key?: string | null;
   entry_type?: EntryType;
   content_preview?: string;
+  /** Set when the preview is a match-near window (MUNIN-447): UTF-16 offset of its start. */
+  content_preview_offset?: number;
   tags?: string[];
   created_at?: string;
   updated_at?: string;
