@@ -14,7 +14,12 @@ changelog is the canonical record of what moved.
   confidential OAuth client secrets from an old wrap key to a new one in a single
   atomic (immediate transaction), idempotent, audit-logged operation (MUNIN-438). Keys come from
   `MUNIN_OAUTH_WRAP_KEY_OLD`/`MUNIN_OAUTH_WRAP_KEY_NEW` or 0600 key files, never
-  argv. Runbook: `docs/oauth-wrap-key-rotation.md`.
+  argv. Runbook: `docs/oauth-wrap-key-rotation.md`. `--dry-run` opens the database
+  read-only. The old key is used byte-exact (the server does not trim a
+  `MUNIN_API_KEY` fallback); the new key is trimmed like the server trims it.
+- `munin-admin oauth-clients remove <id> --purge` also deletes the client
+  registration and its wrapped secret (audit event `oauth_client_purge`), so a client
+  wrapped under a lost key no longer blocks `rewrap-secrets`.
 - `scripts/check-tls-posture.mjs` (MUNIN-458): checks a live endpoint's verified chain for ECDSA
   P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
   leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic

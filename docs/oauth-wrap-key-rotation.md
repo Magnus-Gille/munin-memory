@@ -64,8 +64,19 @@ a different, empty one.
    STOP. `0 re-wrapped, N already on new key` means the key files are swapped; a
    total of 0 means wrong DB; an abort naming a client means some rows are wrapped
    under a different key (e.g. registered after a bearer rotation): re-run the
-   command in two passes (old=A, new=B, then old=B, new=final) or re-register that
-   client.
+   command in two passes (old=A, new=B, then old=B, new=final). If that client's key
+   is lost, deregister it completely with
+   `munin-admin oauth-clients remove <id> --purge` (revokes its tokens and codes,
+   deletes the registration and its ciphertext; check `oauth-clients list` no longer
+   shows it), re-run the dry run, and have the client register again afterwards.
+   Plain `remove` keeps the registration row, so the rewrap would still abort.
+
+   Key bytes: the **old** key is used exactly as given, because the server uses a
+   `MUNIN_API_KEY` fallback untrimmed (a single trailing newline in a key file is
+   ignored). If the old key was a `MUNIN_OAUTH_CLIENT_SECRET_KEY` with surrounding
+   whitespace, pass it trimmed, as the server trimmed it. The **new** key is trimmed,
+   matching how the server will read it. The dry run opens the database read-only
+   (no migrations, no journal or permission changes).
 5. **Re-wrap** (one immediate transaction, idempotent, audit event
    `oauth_wrap_key_rewrap`):
    ```bash
@@ -101,5 +112,6 @@ step can simply be re-run after fixing the cause.
 
 ## Alternative
 
-Without the command, remove confidential clients (`munin-admin oauth-clients
-remove <id>`) and re-register them under the new key.
+Without the command, deregister confidential clients
+(`munin-admin oauth-clients remove <id> --purge`) and have them register again under
+the new key.

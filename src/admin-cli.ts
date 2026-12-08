@@ -1125,6 +1125,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
       force = true;
     } else if (arg === "--dry-run") {
       flags.set("--dry-run", "true");
+    } else if (arg === "--purge") {
+      flags.set("--purge", "true");
     } else if (flagsWithValues.has(arg)) {
       const next = args[i + 1];
       if (next === undefined || next.startsWith("--")) {
@@ -1177,7 +1179,7 @@ Usage:
   munin-admin classification set-floor <namespace-pattern> <classification>
   munin-admin classification audit [namespace-prefix]
   munin-admin oauth-clients list [--principal <principal-id>]
-  munin-admin oauth-clients remove <oauth-client-id>
+  munin-admin oauth-clients remove <oauth-client-id> [--purge]
   munin-admin oauth-clients clear <principal-id>
   munin-admin oauth-clients rewrap-secrets [--dry-run] [--old-key-file <path>] [--new-key-file <path>]
       Re-encrypt stored client secrets under a new wrap key. Keys come from
@@ -1199,8 +1201,12 @@ Global flags:
 // Command handlers
 // ---------------------------------------------------------------------------
 
-function openDb(dbPath: string | undefined, init: boolean): Database.Database {
+function openDb(dbPath: string | undefined, init: boolean, readOnly = false): Database.Database {
   const resolved = resolveDbPath(dbPath);
+  if (readOnly) {
+    // Dry runs must not migrate, switch journal mode or fix permissions.
+    return new Database(resolved, { readonly: true, fileMustExist: true });
+  }
   if (!init && !existsSync(resolved)) {
     throw new Error(
       `Database not found: ${resolved}\nUse --init to create a new database, or --db to specify a different path.`,
@@ -1528,11 +1534,14 @@ export interface RemoveOAuthClientResult {
   mappingsRemoved: number;
   tokensRevoked: number;
   codesInvalidated: number;
+  /** With `purge`: the stored client registration (and its wrapped secret) was deleted. */
+  clientRowDeleted?: boolean;
 }
 
 export function removeOAuthClient(
   db: Database.Database,
   oauthClientId: string,
+  options: { purge?: boolean } = {},
 ): RemoveOAuthClientResult {
   const txn = db.transaction((): RemoveOAuthClientResult => {
     // Revoke all tokens for this client
@@ -1554,13 +1563,22 @@ export function removeOAuthClient(
       .prepare("DELETE FROM principal_oauth_clients WHERE oauth_client_id = ?")
       .run(oauthClientId);
 
-    const removed = mappings.changes > 0 || tokens.changes > 0 || codes.changes > 0;
+    // --purge: delete the registration itself, so a client whose secret is
+    // wrapped under a lost key no longer blocks `rewrap-secrets`. Tokens and
+    // codes cascade with it (they were revoked/invalidated above for the audit).
+    let clientRowDeleted = false;
+    if (options.purge) {
+      clientRowDeleted = db.prepare("DELETE FROM oauth_clients WHERE client_id = ?").run(oauthClientId).changes > 0;
+    }
+
+    const removed = mappings.changes > 0 || tokens.changes > 0 || codes.changes > 0 || clientRowDeleted;
     if (removed) {
       auditLog(
         db,
-        "oauth_client_remove",
+        options.purge ? "oauth_client_purge" : "oauth_client_remove",
         oauthClientId,
-        `${mappings.changes} mapping(s) removed, ${tokens.changes} token(s) revoked, ${codes.changes} authorization code(s) invalidated`,
+        `${mappings.changes} mapping(s) removed, ${tokens.changes} token(s) revoked, ${codes.changes} authorization code(s) invalidated` +
+          (options.purge ? `, client registration ${clientRowDeleted ? "deleted" : "not found"}` : ""),
       );
     }
 
@@ -1569,6 +1587,7 @@ export function removeOAuthClient(
       mappingsRemoved: mappings.changes,
       tokensRevoked: tokens.changes,
       codesInvalidated: codes.changes,
+      ...(options.purge ? { clientRowDeleted } : {}),
     };
   });
 
@@ -1671,8 +1690,9 @@ export function handleOAuthClientsRemove(
   db: Database.Database,
   oauthClientId: string,
   jsonOutput: boolean,
+  purge = false,
 ): void {
-  const result = removeOAuthClient(db, oauthClientId);
+  const result = removeOAuthClient(db, oauthClientId, { purge });
 
   if (jsonOutput) {
     console.log(
@@ -1682,12 +1702,14 @@ export function handleOAuthClientsRemove(
         mappingsRemoved: result.mappingsRemoved,
         tokensRevoked: result.tokensRevoked,
         codesInvalidated: result.codesInvalidated,
+        ...(purge ? { clientRowDeleted: result.clientRowDeleted } : {}),
       }),
     );
   } else if (result.removed) {
     console.log(
       `Removed OAuth client ${oauthClientId}: ${result.mappingsRemoved} mapping(s) removed, ` +
-        `${result.tokensRevoked} token(s) revoked, ${result.codesInvalidated} authorization code(s) invalidated`,
+        `${result.tokensRevoked} token(s) revoked, ${result.codesInvalidated} authorization code(s) invalidated` +
+        (purge ? `, registration ${result.clientRowDeleted ? "deleted" : "not found"}` : ""),
     );
   } else {
     console.error(`OAuth client has no mappings, tokens, or authorization codes: ${oauthClientId}`);
@@ -1695,7 +1717,15 @@ export function handleOAuthClientsRemove(
   }
 }
 
-function readWrapKeyMaterial(filePath: string | undefined, envName: string): string {
+/**
+ * Read wrap-key material without changing its bytes beyond what the server does.
+ * The server trims MUNIN_OAUTH_CLIENT_SECRET_KEY but uses a MUNIN_API_KEY
+ * fallback exactly as given, so the OLD key (often that fallback) is used
+ * byte-exact; only a single trailing newline from a key file is dropped. The
+ * NEW key becomes MUNIN_OAUTH_CLIENT_SECRET_KEY, so it is trimmed like the
+ * server will trim it.
+ */
+function readWrapKeyMaterial(filePath: string | undefined, envName: string, mode: "exact" | "trim"): string {
   let value: string | undefined;
   if (filePath) {
     // Open first, then fstat the descriptor, so the checks and the read refer to
@@ -1714,8 +1744,9 @@ function readWrapKeyMaterial(filePath: string | undefined, envName: string): str
   } else {
     value = process.env[envName];
   }
-  value = value?.trim();
-  if (!value) {
+  if (value !== undefined && filePath) value = value.replace(/\r?\n$/, "");
+  if (value !== undefined && mode === "trim") value = value.trim();
+  if (!value || value.trim() === "") {
     throw new Error(`Missing key: set ${envName} or pass the matching --*-key-file option.`);
   }
   return value;
@@ -1729,8 +1760,8 @@ export function handleOAuthClientsRewrap(
   const oldFile = flags.get("--old-key-file");
   const newFile = flags.get("--new-key-file");
   const dryRun = flags.get("--dry-run") === "true";
-  const oldKey = deriveClientSecretWrapKey(readWrapKeyMaterial(oldFile, "MUNIN_OAUTH_WRAP_KEY_OLD"));
-  const newKey = deriveClientSecretWrapKey(readWrapKeyMaterial(newFile, "MUNIN_OAUTH_WRAP_KEY_NEW"));
+  const oldKey = deriveClientSecretWrapKey(readWrapKeyMaterial(oldFile, "MUNIN_OAUTH_WRAP_KEY_OLD", "exact"));
+  const newKey = deriveClientSecretWrapKey(readWrapKeyMaterial(newFile, "MUNIN_OAUTH_WRAP_KEY_NEW", "trim"));
   const result = rewrapClientSecrets(db, oldKey, newKey, {
     dryRun,
     audit: (r) =>
@@ -1976,7 +2007,7 @@ function dispatchOAuthClients(
       break;
     case "remove":
       if (!pid) throw new Error("Missing <oauth-client-id> argument.");
-      handleOAuthClientsRemove(db, pid, parsed.json);
+      handleOAuthClientsRemove(db, pid, parsed.json, parsed.flags.get("--purge") === "true");
       break;
     case "clear":
       if (!pid) throw new Error("Missing <principal-id> argument.");
@@ -2095,6 +2126,9 @@ function rejectMisplacedDryRun(parsed: ParsedArgs): void {
   if (parsed.flags.has("--dry-run") && !(parsed.resource === "oauth-clients" && parsed.command === "rewrap-secrets")) {
     throw new Error("--dry-run is only supported by 'oauth-clients rewrap-secrets'.");
   }
+  if (parsed.flags.has("--purge") && !(parsed.resource === "oauth-clients" && parsed.command === "remove")) {
+    throw new Error("--purge is only supported by 'oauth-clients remove'.");
+  }
 }
 
 function main(): void {
@@ -2128,7 +2162,9 @@ function main(): void {
 
   let db: Database.Database;
   try {
-    db = openDb(parsed.dbPath, parsed.init);
+    const readOnlyDryRun =
+      parsed.resource === "oauth-clients" && parsed.command === "rewrap-secrets" && parsed.flags.get("--dry-run") === "true";
+    db = openDb(parsed.dbPath, parsed.init, readOnlyDryRun);
   } catch (err: unknown) {
     console.error((err as Error).message);
     process.exit(1);

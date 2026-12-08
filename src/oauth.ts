@@ -936,7 +936,9 @@ export function rewrapClientSecrets(
     }
     if (!dryRun && result.rewrapped > 0) options.audit?.(result);
   });
-  txn.immediate();
+  // A dry run may hold a read-only connection, which cannot take the write lock.
+  if (dryRun) txn.deferred();
+  else txn.immediate();
   return result;
 }
 
