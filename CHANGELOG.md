@@ -20,6 +20,32 @@ changelog is the canonical record of what moved.
 - `munin-admin oauth-clients remove <id> --purge` also deletes the client
   registration and its wrapped secret (audit event `oauth_client_purge`), so a client
   wrapped under a lost key no longer blocks `rewrap-secrets`.
+
+- **Unattended generated-decision retrieval evaluation.** A seeded Swedish fact
+  generator supplies known source references without user annotation. The
+  evaluation compares raw lexical retrieval with production ranking, checks
+  gold-integrity and evidence-removal controls, reports absolute and per-variant
+  scores, and fails closed on invalid measurements or reproducible baseline
+  regressions. A GitHub workflow runs it nightly and on changes to `main` and
+  retains public-safe reports; no live memory, external model calls, or automatic
+  baseline updates are involved. The committed baseline records weak production
+  ranking on this fixture (gold first for 0 of 24 questions); `benchmark/README.md`
+  explains the two known causes.
+
+- M5 packing-quality judges now request the frozen strict JSON Schema verdict
+  through the existing stdin payload; reader calls and response handling stay
+  unchanged. An immutable public protocol amendment records the PEG500 remedy,
+  separate unscored readiness warmup, unchanged scoring gates, and retention of
+  prior attempts.
+
+- An opt-in paired answer-quality harness (#342) reproduces frozen baseline and
+  core-first contexts at 8,192 estimated tokens, calibrates a local judge, and
+  retains hash-bound per-call receipts with paired gains, losses and uncertainty.
+  Interrupted or invalid calls block replay; ordinary CI uses fake transports.
+  The packing rule and runtime defaults remain unchanged.
+  Calibration fails on any judge call that was truncated, errored, or lacks
+  usage or model identity, and the M5 transport decodes output once so UTF-8
+  characters split across chunks stay intact.
 - `scripts/check-tls-posture.mjs` (MUNIN-458): checks a live endpoint's verified chain for ECDSA
   P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
   leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic
