@@ -210,8 +210,15 @@ All configuration is via environment variables. Copy `.env.example` for a starti
 | `MUNIN_RATE_LIMIT_GLOBAL_MAX` | `300` | Process-wide MCP admission backstop per window |
 | `MUNIN_RATE_LIMIT_WINDOW_MS` | `60000` | Continuous-refill admission window in milliseconds |
 | `MUNIN_RATE_LIMIT_MAX_CALLERS` | `1000` | Maximum independently tracked caller buckets; overflow remains capped |
+| `MUNIN_ACCESS_LOG_MODE` | `summary` | HTTP request log to stderr: `summary` aggregates successful and rate-limited requests into one `access_summary` line per interval; `verbose` writes one line per request |
+| `MUNIN_ACCESS_LOG_INTERVAL_MS` | `60000` | Summary interval in milliseconds (clamped to 1000–3600000) |
+| `MUNIN_ACCESS_LOG_SLOW_MS` | `5000` | Requests at or above this duration are logged individually; `0` disables slow-request lines |
+| `MUNIN_ACCESS_LOG_MAX_INDIVIDUAL` | `20` | Individual lines (errors other than 429, slow requests) allowed per interval for each source (client id, or the shared unauthenticated source) and class (5xx or other), with a total ceiling of five times this value; overflow is counted as `suppressedIndividual` |
 | `MUNIN_MEMORY_DB_PATH` | `~/.munin-memory/memory.db` | Database file location |
 | `MUNIN_PROFILE` | — | Optional hardware preset: `zero-appliance`, `zero-plus`, or `full-node` |
+| `MUNIN_TOOL_PROFILE` | `full` | `core` exposes only the eight everyday tools; a comma-separated list selects an explicit set. This roughly halves the tool list re-sent with every model request. |
+| `MUNIN_RESPONSE_MODE` | `full` | `compact` drops redundant metadata from query, orient and write responses. Content, safety flags and degradation signals are kept. |
+| `MUNIN_QUERY_PREVIEW` | `prefix` | `match` shows a same-length `memory_query` preview window around the best literal match of the query instead of the first 500 chars, and adds `content_preview_offset`. Ranking and returned entries are unchanged. |
 | `MUNIN_EMBEDDINGS_ENABLED` | `true` | Enable semantic search |
 | `MUNIN_EMBEDDINGS_MODEL` | profile-dependent; otherwise `Xenova/bge-small-en-v1.5` | Local embedding model |
 | `MUNIN_EMBEDDINGS_REVISION` | built-in BGE/MiniLM commit pins | Immutable 40-character Hugging Face commit SHA; required for custom models |
@@ -291,6 +298,43 @@ MUNIN_REMOTE_URL = "https://munin.example.com/mcp"
 MUNIN_CREDENTIALS_FILE = "/Users/you/.config/munin/credentials.json"
 ```
 
+Claude Desktop uses the same pattern. Merge this entry into the `mcpServers`
+object of `claude_desktop_config.json` (on macOS,
+`~/Library/Application Support/Claude/claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "munin-memory": {
+      "command": "node",
+      "args": ["/absolute/path/to/munin-memory/dist/bridge.js"],
+      "env": {
+        "MUNIN_REMOTE_URL": "https://munin.example.com/mcp",
+        "MUNIN_CREDENTIALS_FILE": "/Users/you/.config/munin/credentials.json"
+      }
+    }
+  }
+}
+```
+
+> [!WARNING]
+> **Do not pass Munin credentials to `mcp-remote` (or any other launcher) with
+> `--header`.** A setup such as
+> `"args": ["mcp-remote", "https://munin.example.com/mcp", "--header", "Authorization: Bearer <token>"]`
+> (or `CF-Access-Client-Secret: <secret>`) places the secret in the process
+> argument list. On the same machine, any local process — including a coding
+> agent that runs `ps aux`, `pgrep -fa` or reads `/proc/<pid>/cmdline` — can read
+> it, and an agent's command output can then land in transcripts and request
+> logs. Rotating the credential afterwards does not undo that exposure.
+> The same applies whenever a shell or wrapper script expands a variable into the
+> header before starting the process (for example
+> `mcp-remote … --header "Authorization: Bearer $MUNIN_AUTH_TOKEN"` in a shell):
+> the expanded value is what ends up in argv. Use the bundled bridge with `MUNIN_CREDENTIALS_FILE` as shown above,
+> so the secret is read from a `0600` file at runtime and never appears on a
+> command line. If a client still uses `mcp-remote` with header credentials,
+> migrate it and rotate the exposed bearer token and Cloudflare Access service
+> token.
+
 The bridge refuses to read a credentials file that is group- or world-accessible — fix perms with `chmod 600`. If both the file and inline env vars are set, the file wins and a stderr warning lists the env vars that were ignored.
 
 All three fields are optional; omit `cf_client_id` / `cf_client_secret` if you don't use Cloudflare Access. Rotate the Bearer token at a cadence that fits your threat model — once a quarter is a reasonable default for a personal deployment.
@@ -318,8 +362,13 @@ allowlisted syscall and a fixed description from a constant table (for example
 `ECONNREFUSED connect: connection refused`). Cause-message free text is excluded
 from that summary; original SDK, HTTP and body error messages can still be retained.
 Only read-only requests (non-`tools/call` messages and an allowlist of read tools) are
-retried after thrown network failures, up to twice (about 150 ms then 500 ms plus
-jitter, within the request timeout). Writes are never retried automatically after a
+retried after thrown network failures: up to five times with backoff of about
+0.25, 1, 2, 4 and 8 seconds plus up to 250 ms jitter, within a 20-second total
+backoff budget and the request timeout. That window lets the bridge's MCP
+`initialize` handshake ride out a short connectivity gap, such as a laptop waking
+or Wi-Fi reconnecting, instead of leaving the client's server marked failed. Override
+with `MUNIN_BRIDGE_NETWORK_RETRIES` (0–10) and `MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS`
+(up to 60000). Writes are never retried automatically after a
 thrown network failure, because no network error proves the server did not apply the
 request. The server-marked `admission-v1` 429 path above remains retryable because it
 rejects before execution. A write that fails reports what is known: when the chain
@@ -403,7 +452,10 @@ The included deployment path is a generic systemd-oriented starting point:
 4. **Configure OAuth** — set `MUNIN_OAUTH_ISSUER_URL` to your public domain and configure `MUNIN_OAUTH_TRUSTED_USER_HEADER` + `MUNIN_OAUTH_TRUSTED_USER_VALUE` as the trusted proxy gate. For multi-principal consent, also set `MUNIN_OAUTH_IDENTITY_HEADER` to the proxy-authenticated user's email header.
 
 The script renders the placeholders in `munin-memory.service`, refuses to deploy
-over an existing Git checkout, and does not copy `.env` or database files. Review
+over an existing Git checkout, and does not copy `.env` or database files. It
+deploys only from a clean git tree and records the deployed SHA in
+`~/munin-memory/.deployed-commit` after the service restarts
+(`MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and marks the value `-dirty`). Review
 the service user, paths, reverse-proxy trust boundary, and backup location for your
 host before enabling it.
 

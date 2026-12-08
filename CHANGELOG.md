@@ -21,6 +21,218 @@ changelog is the canonical record of what moved.
   retains hash-bound per-call receipts with paired gains, losses and uncertainty.
   Interrupted or invalid calls block replay; ordinary CI uses fake transports.
   The packing rule and runtime defaults remain unchanged.
+  Calibration fails on any judge call that was truncated, errored, or lacks
+  usage or model identity, and the M5 transport decodes output once so UTF-8
+  characters split across chunks stay intact.
+- `scripts/check-tls-posture.mjs` (MUNIN-458): checks a live endpoint's verified chain for ECDSA
+  P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
+  leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic
+  test with induced failures.
+- `SECURITY.md` "Cryptographic posture (post-quantum readiness)" section (MUNIN-460): primitives
+  Munin uses, deployment-dependent transport protection, recommended settings, and how to run the
+  TLS posture check.
+- Opt-in `MUNIN_QUERY_PREVIEW=match` (MUNIN-447): `memory_query` previews show a window of the
+  same 500-char budget around the best literal match of the query terms when the match lies past
+  the prefix, and report `content_preview_offset`. Ranking, returned ids and the untrusted-content
+  verdict (still taken from the full content) are unchanged; no literal match keeps the prefix.
+  On the ticket's 24-note SV/EN fixture, evidence in the preview goes from 8/24 to 24/24.
+- `docs/transport-flows.md`: public-safe table of the known network hops that carry memory content and the transport protection of each, with open post-quantum items (MUNIN-456).
+- `munin-admin --token-stdout` for `principals add`, `principals rotate-token` and `bearer rotate` (MUNIN-440): prints only the new token on stdout (everything else on stderr) so it can be piped straight into a consumer installer instead of landing in argv. It refuses a terminal stdout, `--json`, and non-agent `principals add` before any mutation, sends errors to stderr only, and exits 3 with a recovery hint if the token could not be written (redirecting to a file is not prevented).
+- `memory_write` (full writes and patches) and `memory_log` responses include `content_length` and
+  `max_content_length` (the active `MUNIN_MEMORY_MAX_CONTENT_SIZE`), and the
+  `memory_write` content schema states the default limit (MUNIN-278 item 7).
+- `memory_read` and `memory_read_batch` accept an optional positive-integer
+  `max_chars`. Longer content is cut (never splitting a surrogate pair) and the
+  entry reports `content_truncated: true` and the full `content_length`. The
+  untrusted-content verdict is taken from the full stored content and from the
+  shortened body (a cut can turn clean text into an instruction-shaped phrase);
+  either verdict wraps the shortened body in the envelope. This completes MUNIN-278 item 7.
+
+### Fixed
+
+- Embedding worker claims are now owned explicitly (MUNIN-170). Migration v33 adds
+  `entries.embedding_claimed_at` and `entries.embedding_claim_token`; each claim stamps both, and
+  the generated/failed/requeue writes require the claiming worker's token, so a worker can never
+  overwrite a row another worker has reclaimed. Only claims older than 5 minutes (or legacy claims
+  with no timestamp) are reset, and that sweep now runs before every batch as well as at startup,
+  so a concurrent worker's in-flight row is no longer reset and an orphan still heals within
+  minutes without a restart.
+- `scripts/deploy-rpi.sh` now writes `~/munin-memory/.deployed-commit` (full SHA plus newline, the
+  format Grimnir's deploy uses) after a successful server restart, so drift checks see the running
+  revision (MUNIN-449). It refuses to deploy from a dirty tree (uncommitted or untracked files) or
+  from outside a git checkout; `MUNIN_DEPLOY_ALLOW_DIRTY=1` overrides and the marker then reads
+  `<sha>-dirty` or `unknown-dirty`.
+- `memory_narrative` no longer lists each log twice in its timeline (once as
+  `log`, once as its `log_append` audit row). The audit row is still returned
+  under `sources` with `include_sources` (MUNIN-278 item 4).
+- `memory_extract` with an exact, writable `namespace_hint` returns only that
+  namespace in `candidate_namespaces` instead of adding unrelated tracked
+  namespaces that matched conversation terms (MUNIN-278 item 5). A hint the
+  principal cannot write still falls back to inference.
+- Server instructions and tool definitions no longer name tools the active
+  `MUNIN_TOOL_PROFILE` disables (MUNIN-437). Under `core`, the fallback guidance
+  and the `memory_orient` description pointed at `memory_status` and
+  `memory_resume`, which answered `tool_not_enabled`. The text now follows the
+  enabled set; the `full` profile is unchanged. A test checks every profile shape.
+
+### Documentation
+
+- README warns against passing the Munin bearer token or Cloudflare Access
+  credentials to `mcp-remote` (or any launcher) with `--header`, because the
+  values become visible in the process argument list. It adds a Claude Desktop
+  example that uses `dist/bridge.js` with `MUNIN_CREDENTIALS_FILE` instead
+  (MUNIN-439).
+
+## [0.7.3] — 2026-11-14
+
+No schema change (still v32).
+
+### Added
+
+- Opt-in token-economy switches (MUNIN-434). Defaults are unchanged.
+  - `MUNIN_TOOL_PROFILE=core` lists and accepts only the eight everyday
+    tools: `memory_orient`, `memory_query`, `memory_read`, `memory_read_batch`,
+    `memory_write`, `memory_update_status`, `memory_log` and
+    `memory_attention`. A comma-separated list of tool names selects an
+    explicit set. Calls to tools outside the profile return
+    `tool_not_enabled`.
+  - `MUNIN_RESPONSE_MODE=compact` drops redundant fields from responses.
+    - `memory_query`: `created_at`, `valid_from`, `updated_at_local`,
+      self-provenance, mirrored `classification:*` tags, routine retrieval
+      diagnostics, the `total` alias and the query echo.
+    - `memory_orient`: local timestamps, empty dashboard groups,
+      the fixed `missing_status` suggestion and unadjusted budget meta.
+    - Write acknowledgements: intake metadata, warnings that repeat intake
+      flags, and the `memory_update_status` content echo.
+  - Compact mode keeps content, ids, `updated_at`, untrusted-content flags
+    and envelopes, redaction/expiry/synthesis markers, lexical-fallback
+    signals, one-arm hybrid signals (`search_meta.mode_effective`),
+    truncation signals, live maintenance details, `explain` output, `validate_only` previews
+    and error responses.
+  - An invalid value for either variable stops the server at startup.
+  - Calls to disabled tools return `tool_not_enabled` and are recorded in
+    tool-call telemetry; `memory_status` reports only the enabled tools.
+  - The Memory Arena breakdown is in `benchmark/tool-surface/REPORT.md`.
+    The offline replay projected about 37% fewer input tokens per question.
+    A Memory Arena run (Sonnet + Haiku × 2, judged blind with the v0.7.1
+    answers) measured −50% (Sonnet) and −38% (Haiku) input tokens per
+    question and a paired score change of +4.2 pp [0.0, +8.3]; safety
+    checks were unchanged.
+
+### Changed
+
+- `memory_attention` with a `namespace_prefix` that has no tracked statuses now
+  says so explicitly instead of returning an empty list. Redacted statuses only
+  change the message when they fall under the requested prefix (MUNIN-278).
+- Intake no longer flags `duplicate_key` on intentional overwrites: status
+  updates and writes that carry `expected_updated_at` (compare-and-swap) are
+  treated as deliberate (MUNIN-278).
+- `memory_review` accepts `id` as an alias of `proposal_id`; the alias is
+  declared in the tool's input schema (MUNIN-278).
+- The `memory_log` description again calls the log an append-only,
+  chronological record of each decision, event or change with its date, and
+  names the canonical tags. MUNIN-431 had dropped this wording.
+- The `memory_update_status` `current_work` and `next_steps` fields now say
+  to record only what the user stated, not the model's own plans.
+- The `tools/list` ratchet rises from 31,000 to 31,200 characters for this
+  restored guidance.
+
+## [0.7.2] — 2026-11-14
+
+No schema change (still v32); rolling back to 0.7.1 code works against the same database.
+
+### Changed
+
+- HTTP request logging is summarized by default (MUNIN-426). The control node
+  journal received one JSON line per request (about 103,000 lines and 85 MiB a
+  day). In the default `summary` mode, successful requests and rate-limiter
+  rejections (429) are aggregated into one `access_summary` line per interval
+  (default 60 s), with per-client request, rate-limited, error, and max-duration
+  counts and per-tool counts. Errors (status 400 and above, except 429) and
+  requests slower than `MUNIN_ACCESS_LOG_SLOW_MS` are still logged as individual
+  lines. They are capped at `MUNIN_ACCESS_LOG_MAX_INDIVIDUAL` per interval for each
+  source (client id, or the shared unauthenticated source) and class (5xx or
+  other), so an anonymous 401 flood cannot hide an authenticated client's 500,
+  with a total ceiling of five times that value; the overflow is reported as
+  `suppressedIndividual`. Summary state is bounded per interval: at most 1,000
+  distinct sources are tracked (the rest share one overflow bucket that is
+  reported inside `otherClients`), client ids and tool names longer than 128
+  characters are shortened to a prefix plus a digest of the full value (so they
+  stay distinct), each client lists at most 10 tool names (further requests are
+  counted in `toolsOther`), and the summary names at most 20 clients (the rest are
+  folded into `otherClients`). Set `MUNIN_ACCESS_LOG_MODE=verbose` to restore one
+  line per request. Summaries carry no session or request ids, headers, or bodies.
+  The summary is flushed during graceful shutdown before the database closes.
+- `memory_query` ranking is now relevance-dominant on ordinary queries
+  (MUNIN-335, MUNIN-248). Inside the 50-candidate rerank window a structural
+  class (tracked status, entry type) moves an entry at most one position up or
+  down (was five up / one down) and recency lifts the newest candidate by at
+  most `search_recency_weight` x 5 positions (was x 10). Orientation and
+  attention-triage queries keep their structural-first ordering. No schema
+  change. LongMemEval-S, lexical, 500 questions, `production_ranker` runner:
+  NDCG@5 0.8551 -> 0.8723, MRR 0.8946 -> 0.9159, recall@1 0.5310 -> 0.5658
+  (raw retrieval for reference: 0.8741 / 0.9179 / 0.5678). Generated Swedish
+  decision fixture (24 questions), `production_ranker`: recall@1 0.000 -> 0.375,
+  MRR 0.417 -> 0.688 (keyword questions recall@1 0.00 -> 0.75; Swedish
+  natural-language questions stay at recall@1 0.00, MRR 0.50, so that gap is
+  still open).
+
+### Added
+
+- Environment variables `MUNIN_ACCESS_LOG_MODE` (`summary` or `verbose`, default
+  `summary`), `MUNIN_ACCESS_LOG_INTERVAL_MS` (default `60000`, clamped to
+  1000–3600000), `MUNIN_ACCESS_LOG_SLOW_MS` (default `5000`, `0` disables), and
+  `MUNIN_ACCESS_LOG_MAX_INDIVIDUAL` (default `20`, minimum 1). Invalid values fall
+  back to defaults.
+
+## [0.7.1] — 2026-11-13
+
+No schema change (still v32); rolling back to 0.7.0 code works against the same database.
+
+### Changed
+
+- MCP tool descriptions and input-schema prose are rewritten for brevity
+  (MUNIN-431): the `tools/list` payload sent with every request shrinks from
+  ~55,000 to ~31,000 characters (about 15k to 8.6k tokens). Redundant schema
+  `title` fields and per-item tag examples are removed. Tool names, argument
+  names, types, enums, patterns, required fields, behaviour, authorization and
+  untrusted-content handling are unchanged. A ratchet test
+  (`tests/tool-surface-budget.test.ts`) and a measurement script
+  (`benchmark/tool-surface/measure.ts`) guard the size.
+- The stdio bridge now retries read-only requests after a thrown network error
+  for longer: up to five retries with about 0.25/1/2/4/8 s backoff and a 20 s
+  total budget (previously two retries within about 0.65 s). A short
+  connectivity gap during the MCP `initialize` handshake, for example a laptop
+  waking or Wi-Fi reconnecting, no longer leaves the client's Munin server
+  marked failed for the rest of the session. Tune with
+  `MUNIN_BRIDGE_NETWORK_RETRIES` and `MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS`. Writes
+  are still never retried after a network error.
+- `scripts/offsite-snapshot.sh` now sets a sqlite busy timeout
+  (`MUNIN_OFFSITE_BUSY_TIMEOUT_MS`, default 60000) on `VACUUM INTO` and the
+  integrity check, avoiding `database is locked (5)` under concurrent writers
+  (MUNIN-430).
+- `scripts/backup-to-nas.sh` now snapshots with `VACUUM INTO` instead of the
+  online `.backup` command, which could not finish under continuous writes
+  (MUNIN-421), and logs a timestamp per step. Integrity check, retention and
+  destinations are unchanged.
+
+### Fixed
+
+- Shutdown no longer waits on a hung consolidation LLM call (MUNIN-424).
+  `stopConsolidationWorker()` aborts the in-flight OpenRouter-compatible request,
+  and every call now has a 120 s deadline. An aborted batch persists nothing,
+  leaves its logs unincorporated for the next run and does not count toward the
+  circuit breaker.
+
+### Security
+
+- Hardened transitive dependency floors for `@hono/node-server` (GHSA-rmxm-3fg6-px4f),
+  `qs` (GHSA-6pq8-jhm2-2vcw), and `minimatch` (GHSA-g3hv-75wg-m249). These updates
+  address dependency advisories; no proven application exploit is claimed.
+
+## [0.7.0] — 2026-10-24
+
+### Added
 
 - A core-first whole-message experiment (#342) tests optional neighbor expansion
   after admitting query-matched messages at the same 8,192 estimated tokens.
@@ -75,6 +287,96 @@ changelog is the canonical record of what moved.
 
 ### Security
 
+- `memory_write` (patches and full overwrites) and `memory_update_status`
+  (including `validate_only` previews) now check the existing entry against the
+  caller's classification ceiling, using the same predicate as `memory_read`,
+  before merging, previewing, or changing its classification (#406). Previously
+  a principal with write access but a lower ceiling could lower a hidden entry's
+  classification with a tag-only patch, overwrite and declassify it with a full
+  write, learn its revision from a CAS or `create_if_absent` conflict, or see
+  protected status content in a preview. Such calls are now denied as hidden
+  targets (`access_denied` for agents, `{"found": false}` otherwise,
+  `classification_error` for owners) and modify nothing. The check is repeated
+  inside the write transaction, so a concurrent classification raise from
+  another connection cannot be overwritten. Callers whose ceiling covers the
+  entry are unaffected.
+
+- Production dependencies are lifted past four advisories (#236): body-parser
+  2.4.0 (GHSA-27r3-jxmh-p828), zod 4.6.7 (GHSA-mrhx-c7xc-m3w5), fast-uri
+  3.1.9 and ip-address 10.7.4. The `overrides` floors are raised so the lockfile
+  cannot fall back. `npm audit` reports no advisories. The previously tracked
+  Hono and Sharp advisories no longer apply to the resolved versions.
+
+- **OAuth consent identity binding (#411).** The resolved consent identity is now
+  bound per request (`res.locals.consentIdentity`) instead of through a shared
+  provider field. Previously two concurrent `POST /authorize` requests from
+  different principals could cross: one pending authorization received the other
+  principal's identity and the other was left unbound. Approval re-resolved the
+  identity so there was no escalation, but the GET/POST-time binding of the
+  consent TOCTOU defence was not reliable. `setLastResolvedIdentity` is removed.
+
+- **OAuth token lifecycle (#408).** Revoking an OAuth access or refresh token via
+  the revocation endpoint now revokes the whole access/refresh pair, so a client
+  "disconnect" no longer leaves a 30-day refresh token (or a live access token)
+  behind. Refresh rotation now revokes the previous access token. A refresh
+  request may only narrow the originally granted scopes; requesting scopes outside
+  the grant is rejected with `invalid_scope` instead of being issued. Expected
+  grant failures (unknown, replayed, expired or foreign refresh tokens and
+  authorization codes, redirect mismatch) now return HTTP 400 `invalid_grant`
+  instead of HTTP 500 `server_error`. A rejected refresh request no longer
+  consumes the refresh token.
+
+- **OAuth admin revocation (#407).** `oauth-clients clear <principal>` now revokes
+  every OAuth access and refresh token bound to the principal and invalidates its
+  unredeemed authorization codes, even when the principal-client mapping belongs to
+  another principal (shared public `client_id`). `oauth-clients remove <client>` now
+  also invalidates the client's approved-but-unredeemed authorization codes, and
+  code and refresh-token exchange fail closed with `invalid_grant` when the client
+  is no longer registered. `clearOAuthClients` returns
+  `{ mappingsRemoved, tokensRevoked, codesInvalidated }`; the `clear` text output
+  reports all three counts and its `--json` output adds `tokensRevoked` and
+  `codesInvalidated` (`removed` still counts mappings). Clearing a principal no
+  longer revokes other principals' tokens on a client it happened to own.
+  `removeOAuthClient` likewise returns `{ removed, mappingsRemoved, tokensRevoked,
+  codesInvalidated }`, and `oauth-clients remove` prints those counts in text and
+  `--json`. Authorization-code and refresh-token exchange and both admin commands
+  now run as IMMEDIATE transactions (code claim, validation and token issuance are
+  one transaction), so an admin revocation from the separate CLI process can no
+  longer land between a code being claimed and its tokens being issued.
+
+- The secret scan now also rejects credential formats it previously let through
+  (#410): private-key PEM blocks of any algorithm (`EC`, `DSA`, `OPENSSH`,
+  `ENCRYPTED`, ... not just `RSA`/plain), JSON Web Tokens, Slack tokens
+  (`xox?-`, `xapp-`), GitLab PATs (`glpat-`), Stripe live/restricted keys
+  (`sk_live_`, `rk_live_`), npm tokens (`npm_`), Google OAuth access tokens
+  (`ya29.`) and lowercase `bearer <token>`. All patterns require a minimum body
+  length so prose such as "sk_live" in docs or a short `npm_install` tag is not
+  flagged. `redactSecrets` (error and telemetry masking) uses the same list and
+  now also masks the key material of a PEM private-key block, not just its
+  `BEGIN` line.
+
+- Credential-shaped values in stored metadata and retrieval telemetry are now
+  handled like credentials in `content` (#409). `memory_write` (including
+  `patch.tags_add`), `memory_log` and `memory_update_status` scan namespace, key and
+  tags with the same secret patterns and reject with the same
+  `validation_error` contract (`Tag|Key|Namespace appears to contain a secret or
+  credential (matched pattern: ...)`), never echoing the value; the scan runs
+  before format validation so malformed secret-shaped values are not echoed
+  either. `memory_query` and `memory_retrieval_feedback` mask secret matches as
+  `[REDACTED]` (deterministic, from the shared pattern list) before persisting
+  `retrieval_events.query_text` / `retrieval_feedback.query_text`, and pagination
+  snapshots store masked query, namespace and tag filters. Searching uses the
+  caller's original text; cursor resume compares secret-shaped arguments by a
+  keyed digest (HMAC-SHA256 under a random per-process key that is never
+  persisted), so a different secret is never accepted as a continuation. After a
+  restart, or for snapshots created before this change, a secret-bearing
+  argument cannot be verified and the client is told to resume with the cursor
+  only. `memory_query` responses echo the masked `query` on every page, and `memory_read_batch` failure items mask
+  credential-shaped namespace/key values. Namespace and key format errors redact
+  credential-shaped values, and `memory_update_status` rejects a secret-bearing
+  namespace before any format error. Historical rows are not
+  rewritten; scrubbing existing `retrieval_events.query_text` is a separate
+  operator decision.
 - Keep offsite backup and snapshot Heimdall bearer tokens out of curl arguments,
   and reject tokens containing CR/LF before sending a panel update.
 - **OAuth consent proxy and identity gates.** Public issuers now require an exact
@@ -88,6 +390,31 @@ changelog is the canonical record of what moved.
   bodies or arbitrary request headers in diagnostics.
 
 ### Fixed
+
+- Graceful shutdown (#413) now drains in-flight HTTP requests before closing the
+  database: it stops accepting connections, closes idle keep-alive sockets, waits
+  up to 10 s for active requests, then force-closes any that remain. Previously
+  `SIGTERM` closed the DB and exited immediately, cutting requests off on deploy
+  restarts. The embedding and consolidation workers are now stopped
+  independently, so a rejecting embedding stop (for example an in-flight batch
+  whose failure-status write throws) no longer skips the consolidation stop. The
+  worker-stop phase is bounded to 20 s in total (a stuck in-flight LLM call is
+  abandoned), keeping a restart under systemd's 90 s stop timeout; the exit code
+  is 1 if any step failed or timed out. Both workers also no longer re-arm a
+  timer after stop, and their timers are `unref`'d.
+
+- The HTTP server now keeps idle connections for 95 s instead of Node's 5 s
+  default, longer than cloudflared's 90 s origin pool (#404). A proxy reusing a
+  socket Node was closing got a connection reset, which failed Claude's OAuth
+  client registration (`POST /register`) and caused intermittent origin 502s.
+
+- Migration 32 (#412) restricts the `entries_au` FTS trigger to
+  `AFTER UPDATE OF content, namespace, key, tags, rowid`. Embedding-worker
+  writes to `embedding_status` and other non-indexed columns no longer delete and
+  re-insert the FTS row or re-run `munin_split_tokens` over the full content.
+  Trigger body and code-health exclusion logic are unchanged and the FTS index
+  is not rebuilt. Rollback is a new forward migration recreating the trigger
+  without the `OF` list.
 
 - Benchmark corpus generation now rebuilds vectors with missing or stale immutable
   identities, records the active identity, and rejects model-binding changes.
@@ -1587,7 +1914,12 @@ Initial public release (commit `c40c127`). Core MCP tool surface
 `memory_list`, `memory_delete`), SQLite + FTS5 storage, Bearer token auth,
 stdio transport, and the first HTTP transport for Raspberry Pi deployment.
 
-[Unreleased]: https://github.com/Magnus-Gille/munin-memory/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Magnus-Gille/munin-memory/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/Magnus-Gille/munin-memory/compare/v0.7.2...v0.7.3
+[0.7.2]: https://github.com/Magnus-Gille/munin-memory/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/Magnus-Gille/munin-memory/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/Magnus-Gille/munin-memory/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/Magnus-Gille/munin-memory/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Magnus-Gille/munin-memory/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Magnus-Gille/munin-memory/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Magnus-Gille/munin-memory/compare/v0.3.4...v0.4.0

@@ -187,3 +187,17 @@ describe("configured private M5 transport", () => {
     expect(report.calls[0].response).toHaveProperty("gateway_metadata", raw);
   });
 });
+
+describe("M5 transport decoding (Codex review of #393)", () => {
+  it("decodes a UTF-8 character split across stdout chunks intact", async () => {
+    const payload = Buffer.from(JSON.stringify({ ...good(), text: "São Paulo" }), "utf8");
+    const cut = payload.indexOf(Buffer.from("ã", "utf8")) + 1; // split inside the 2-byte sequence
+    const f = fakeProcess(undefined, (child) => {
+      child.stdout.write(payload.subarray(0, cut));
+      child.stdout.write(payload.subarray(cut));
+      setTimeout(() => child.emit("close", 0), 5);
+    });
+    const response = await createM5Transport({ spawn: f.spawn, minimumStartIntervalMs: 0 })(options(), control());
+    expect(response.choices[0].message.content).toBe("São Paulo");
+  });
+});

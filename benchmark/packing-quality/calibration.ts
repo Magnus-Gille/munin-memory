@@ -289,6 +289,35 @@ export function prepareCalibrationCases(
   };
 }
 
+/**
+ * Calibration evidence must come from complete judge calls: reject a response
+ * that was truncated or errored (finish_reason other than "stop"), or that
+ * lacks usage or a model identity, before its text is parsed. A truncated
+ * response can still contain parseable JSON, so parsing alone is not enough.
+ */
+export function requireCompleteCalls(chat: ChatFn, caseId: string): ChatFn {
+  return async (opts) => {
+    const response = await chat(opts);
+    const choice = response.choices?.[0] as { finish_reason?: unknown } | undefined;
+    const finish = choice?.finish_reason;
+    if (finish !== "stop") {
+      throw new Error(`Calibration judge call for ${caseId} did not complete (finish_reason: ${String(finish)}).`);
+    }
+    const usage = response.usage;
+    if (
+      !usage
+      || !Number.isFinite(usage.prompt_tokens) || usage.prompt_tokens < 0
+      || !Number.isFinite(usage.completion_tokens) || usage.completion_tokens < 0
+    ) {
+      throw new Error(`Calibration judge call for ${caseId} has no usage metadata.`);
+    }
+    if (typeof response.model !== "string" || response.model.trim() === "") {
+      throw new Error(`Calibration judge call for ${caseId} has no model identity.`);
+    }
+    return response;
+  };
+}
+
 function withPreferenceAwareRubric(chat: ChatFn): ChatFn {
   return (options) => chat({
     ...options,
@@ -318,9 +347,10 @@ export async function judgeCalibrationCase(
     throw new Error("The preference-aware sensitivity rubric only accepts preference cases.");
   }
 
-  const judgeChat = options.rubric === "preference-aware-sensitivity-v1"
+  const rubricChat = options.rubric === "preference-aware-sensitivity-v1"
     ? withPreferenceAwareRubric(chat)
     : chat;
+  const judgeChat = requireCompleteCalls(rubricChat, calibrationCase.caseId);
   const verdict = await judgeAnswer({
     question: calibrationCase.question,
     referenceAnswer: calibrationCase.referenceAnswer,

@@ -79,7 +79,11 @@ export function createM5Transport(config: M5TransportOptions = {}): Transport {
       let child: ChildProcessWithoutNullStreams;
       try { child = spawnProcess("/opt/homebrew/bin/m5", ["--profile", "codex", "--private", "--timeout-ms", String(Math.min(600000, control.timeout_ms)), "ask"], { env, stdio: "pipe" }); previousStart = now(); }
       catch { reject(new Error("M5 process failed to start; outcome unknown")); return; }
-      let stdout = ""; let stderr = ""; let stdoutBytes = 0; let stderrBytes = 0; let settled = false;
+      // Collect raw bytes and decode once: decoding per chunk corrupts UTF-8
+      // characters split across chunk boundaries.
+      const stdoutChunks: Buffer[] = []; const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0; let stderrBytes = 0; let settled = false;
+      const decoded = () => ({ stdout: Buffer.concat(stdoutChunks).toString("utf8"), stderr: Buffer.concat(stderrChunks).toString("utf8") });
       let timer: ReturnType<typeof setTimeout> | undefined;
       const cleanup = () => { if (timer) clearTimeout(timer); control.signal.removeEventListener("abort", abort); };
       const fail = (message: string, diagnostic?: TransportFailureDiagnostic) => {
@@ -93,10 +97,11 @@ export function createM5Transport(config: M5TransportOptions = {}): Transport {
       timer = setTimeout(() => fail("M5 response timed out; outcome unknown, no automatic retry"), Math.min(600000, control.timeout_ms));
       child.on("error", () => fail("M5 process failed to start; outcome unknown"));
       child.stdin.on("error", () => fail("M5 stdin failed; outcome unknown"));
-      child.stdout.on("data", (chunk: Buffer | string) => { stdoutBytes += Buffer.byteLength(chunk); if (stdoutBytes > 262144) { fail("M5 response exceeded bounded size"); return; } stdout += String(chunk); });
-      child.stderr.on("data", (chunk: Buffer | string) => { stderrBytes += Buffer.byteLength(chunk); if (stderrBytes > 65536) { fail("M5 diagnostic exceeded bounded size"); return; } stderr += String(chunk); });
+      child.stdout.on("data", (chunk: Buffer | string) => { stdoutBytes += Buffer.byteLength(chunk); if (stdoutBytes > 262144) { fail("M5 response exceeded bounded size"); return; } stdoutChunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk); });
+      child.stderr.on("data", (chunk: Buffer | string) => { stderrBytes += Buffer.byteLength(chunk); if (stderrBytes > 65536) { fail("M5 diagnostic exceeded bounded size"); return; } stderrChunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk); });
       child.on("close", (code) => {
         if (settled) return;
+        const { stdout, stderr } = decoded();
         if (code !== 0) { fail("M5 process exited unsuccessfully; outcome unknown, no automatic retry", failureDiagnostic(stdout, stderr, code)); return; }
         let raw: unknown; try { raw = JSON.parse(stdout) as unknown; } catch { fail("M5 returned malformed JSON; outcome unknown"); return; }
         const result = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};

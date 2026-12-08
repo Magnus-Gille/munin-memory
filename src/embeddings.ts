@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { getDataDir, vecLoaded, storeEmbedding } from "./db.js";
 import { resolveKnob } from "./profiles.js";
@@ -50,6 +51,9 @@ const config = {
   batchSize: parseInt(resolveKnob("MUNIN_EMBEDDINGS_BATCH_SIZE", "25") ?? "25", 10) || 25,
   batchDelayMs: parseInt(process.env.MUNIN_EMBEDDINGS_BATCH_DELAY_MS ?? "200", 10) || 200,
   maxFailures: parseInt(process.env.MUNIN_EMBEDDINGS_MAX_FAILURES ?? "5", 10) || 5,
+  // A 'processing' claim older than this is treated as orphaned and reset to
+  // 'pending' (MUNIN-170). Far longer than any healthy batch.
+  claimTimeoutMs: 5 * 60_000,
   localOnly: (process.env.MUNIN_EMBEDDINGS_LOCAL_ONLY ?? "false") === "true",
   // Optional L2 distance cutoff for semantic/hybrid KNN. Unset = unbounded
   // (current behavior). A finite, non-negative value drops vector candidates
@@ -346,40 +350,48 @@ export function _forceCircuitBreakerTrippedForTesting(tripped: boolean): void {
 // --- Background worker ---
 
 /**
+ * Identifies this process's claims. Every claim stamps it, and every write
+ * that finalizes a claim (generated, failed, requeued) requires it, so a worker
+ * can never overwrite a row another worker has since reclaimed (MUNIN-170).
+ */
+const workerClaimToken = randomUUID();
+
+/**
  * Reset orphaned `processing` rows back to `pending` so they get re-claimed.
  *
- * A row is only set to `processing` by the in-process worker while it holds it
- * mid-batch; the status is never persisted as a stable state. Therefore any row
- * found in `processing` at worker startup is an orphan from a prior process that
- * crashed or was restarted mid-batch — no live worker can legitimately own it.
- * Left alone, such rows are never re-claimed (the claim query only picks up
- * `pending`/`failed`/stale-`generated`), so they stay un-embedded forever and,
- * under the model-identity guard, invisible to semantic search (#155).
+ * A row is only set to `processing` while a worker holds it mid-batch. Left
+ * alone, a row orphaned by a crash or restart would never be re-claimed (the
+ * claim query only picks up `pending`/`failed`/stale-`generated`), so it would
+ * stay un-embedded and invisible to semantic search (#155).
+ *
+ * Ownership is explicit (MUNIN-170): each claim records `embedding_claimed_at`
+ * and the claiming process's `embedding_claim_token`. Only claims older than
+ * `claimTimeoutMs`, or legacy claims with no timestamp, are reset, so a row
+ * that a concurrent worker in another process holds in-flight is left alone.
+ * The sweep runs at startup and before every batch, so an orphan heals within
+ * the timeout without needing another restart.
  *
  * Returns the number of rows reset. `updated_at` is deliberately NOT touched so
  * the reset does not disturb CAS timestamps or surface as a content change.
- *
- * ASSUMPTION — single embedding worker per database. This treats *every*
- * `processing` row as an orphan, which is correct when at most one worker
- * process runs against a given DB (the production deployment: one HTTP server
- * on the Pi, many clients). It does NOT distinguish an orphan from a row a
- * *concurrent* worker in another process legitimately holds in-flight, so two
- * embedding workers sharing one DB file (only possible via concurrent stdio
- * sessions — a dev-only footgun, see CLAUDE.md "Concurrent Sessions") could
- * race: a second startup resets the first's in-flight row. Self-heals on the
- * next pass (the row re-embeds), but wastes work and can transiently leave a
- * row `failed` with a vector present. Hardening this to true multi-worker
- * safety needs an explicit claim token (`embedding_claimed_at`/worker id) and
- * age-bounded reset — tracked as a fast-follow, deliberately out of scope for
- * this single-worker self-heal (#155).
  */
-export function resetOrphanedProcessingRows(db: Database.Database): number {
+export function resetOrphanedProcessingRows(
+  db: Database.Database,
+  nowMs: number = Date.now(),
+  timeoutMs: number = config.claimTimeoutMs,
+): number {
+  const cutoff = new Date(nowMs - timeoutMs).toISOString();
   const result = db
-    .prepare(`UPDATE entries SET embedding_status = 'pending'
+    .prepare(`UPDATE entries
+                 SET embedding_status = 'pending', embedding_claimed_at = NULL, embedding_claim_token = NULL
                WHERE embedding_status = 'processing'
+                 AND (embedding_claimed_at IS NULL OR embedding_claimed_at < ?)
                  AND NOT EXISTS (SELECT 1 FROM code_health_records chr WHERE chr.entry_id = entries.id)`)
-    .run();
+    .run(cutoff);
   return result.changes;
+}
+
+export function _getWorkerClaimTokenForTesting(): string {
+  return workerClaimToken;
 }
 
 export function startEmbeddingWorker(db: Database.Database): void {
@@ -393,21 +405,31 @@ export function startEmbeddingWorker(db: Database.Database): void {
 }
 
 export async function stopEmbeddingWorker(): Promise<void> {
+  // Detach the DB first: the in-flight batch's .finally re-arms the timer only
+  // while workerDb is set, so nulling it before we await keeps a stopped worker
+  // from scheduling a timer that nothing would ever clear.
+  workerDb = null;
   if (workerTimer !== null) {
     clearTimeout(workerTimer);
     workerTimer = null;
   }
-  // Await in-flight batch
-  if (workerInflightPromise) {
-    await workerInflightPromise;
+  try {
+    // Await in-flight batch. It may reject (e.g. a failed status write); the
+    // state reset below must still run so the caller sees a fully stopped worker.
+    if (workerInflightPromise) await workerInflightPromise;
+  } finally {
     workerInflightPromise = null;
+    if (workerTimer !== null) {
+      clearTimeout(workerTimer);
+      workerTimer = null;
+    }
   }
-  workerDb = null;
 }
 
 function scheduleNextBatch(): void {
   if (!workerDb) return;
   workerTimer = setTimeout(() => {
+    workerTimer = null;
     if (!workerDb || workerProcessing) return;
     workerInflightPromise = processBatch().finally(() => {
       workerInflightPromise = null;
@@ -416,6 +438,8 @@ function scheduleNextBatch(): void {
       }
     });
   }, config.batchDelayMs);
+  // Never keep the process alive just for the next batch; the transport does that.
+  workerTimer.unref();
 }
 
 async function processBatch(): Promise<void> {
@@ -427,6 +451,11 @@ async function processBatch(): Promise<void> {
     const identity = getActiveEmbeddingIdentity();
     if (identity === null) return;
     const model = config.model;
+    const token = workerClaimToken;
+
+    // Heal claims orphaned by a crashed or restarted worker without waiting
+    // for the next startup. Fresh claims held by live workers are untouched.
+    resetOrphanedProcessingRows(db);
 
     // Atomically claim rows: UPDATE with subquery for LIMIT.
     // In addition to 'pending'/'failed' entries, also claim entries that were
@@ -435,7 +464,7 @@ async function processBatch(): Promise<void> {
     // need explicit IS NULL guards. Only the captured batch identity may be stored.
     const claimed = db
       .prepare(
-        `UPDATE entries SET embedding_status = 'processing'
+        `UPDATE entries SET embedding_status = 'processing', embedding_claimed_at = ?, embedding_claim_token = ?
          WHERE id IN (
            SELECT id FROM entries
            WHERE is_current = 1
@@ -449,16 +478,17 @@ async function processBatch(): Promise<void> {
          )
          RETURNING id, content, updated_at`,
       )
-      .all(model, identity, config.batchSize) as Array<{ id: string; content: string; updated_at: string }>;
+      .all(new Date().toISOString(), token, model, identity, config.batchSize) as Array<{ id: string; content: string; updated_at: string }>;
 
     if (claimed.length === 0) return;
 
     const requeueClaimed = () => {
       const requeue = db.prepare(
-        "UPDATE entries SET embedding_status = 'pending' WHERE id = ? AND updated_at = ? AND embedding_status = 'processing'",
+        `UPDATE entries SET embedding_status = 'pending', embedding_claimed_at = NULL, embedding_claim_token = NULL
+          WHERE id = ? AND updated_at = ? AND embedding_status = 'processing' AND embedding_claim_token = ?`,
       );
       db.transaction(() => {
-        for (const row of claimed) requeue.run(row.id, row.updated_at);
+        for (const row of claimed) requeue.run(row.id, row.updated_at, token);
       })();
     };
     for (const row of claimed) {
@@ -475,8 +505,9 @@ async function processBatch(): Promise<void> {
       if (!embedding) {
         // Mark as failed if embedding generation failed
         db.prepare(
-          "UPDATE entries SET embedding_status = 'failed' WHERE id = ? AND updated_at = ?",
-        ).run(row.id, row.updated_at);
+          `UPDATE entries SET embedding_status = 'failed', embedding_claimed_at = NULL, embedding_claim_token = NULL
+            WHERE id = ? AND updated_at = ? AND embedding_status = 'processing' AND embedding_claim_token = ?`,
+        ).run(row.id, row.updated_at, token);
         continue;
       }
 
@@ -485,11 +516,15 @@ async function processBatch(): Promise<void> {
       // Guarded by updated_at to prevent stale embeddings
       const txn = db.transaction(() => {
         const current = db
-          .prepare("SELECT updated_at FROM entries WHERE id = ? AND is_current = 1")
-          .get(row.id) as { updated_at: string } | undefined;
+          .prepare("SELECT updated_at, embedding_status, embedding_claim_token FROM entries WHERE id = ? AND is_current = 1")
+          .get(row.id) as { updated_at: string; embedding_status: string; embedding_claim_token: string | null } | undefined;
 
         if (!current || current.updated_at !== row.updated_at) {
           // Entry was modified since we claimed it — skip, it'll be re-queued as 'pending'
+          return;
+        }
+        if (current.embedding_status !== "processing" || current.embedding_claim_token !== token) {
+          // Our claim expired and another worker owns the row now (MUNIN-170).
           return;
         }
 

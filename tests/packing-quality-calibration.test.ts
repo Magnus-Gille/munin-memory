@@ -70,7 +70,9 @@ function completeJudgments(selection: ReturnType<typeof prepareCalibrationCases>
 }
 
 const fakeChat: ChatFn = async () => ({
-  choices: [{ message: { content: JSON.stringify({ correct: true, score: 1, reasoning: "synthetic response" }) } }],
+  model: "test-judge",
+  usage: { prompt_tokens: 10, completion_tokens: 5 },
+  choices: [{ message: { content: JSON.stringify({ correct: true, score: 1, reasoning: "synthetic response" }) }, finish_reason: "stop" }],
 });
 
 describe("packing-quality calibration preparation", () => {
@@ -269,4 +271,20 @@ describe("packing-quality calibration metrics", () => {
     expect(summary.lostCorrect).toHaveLength(0);
     expect(() => computePreferenceRubricSensitivity(selection, baseline, sensitivity.slice(1))).toThrow(/requires 30 judgments/);
   });
+});
+
+describe("calibration rejects incomplete judge calls (Codex review of #393)", () => {
+  const verdict = JSON.stringify({ correct: true, score: 1, reasoning: "parseable even when truncated" });
+  const cases = [
+    ["truncated", { model: "m", usage: { prompt_tokens: 1, completion_tokens: 1 }, choices: [{ message: { content: verdict }, finish_reason: "length" }] }, /did not complete/],
+    ["no usage", { model: "m", choices: [{ message: { content: verdict }, finish_reason: "stop" }] }, /no usage/],
+    ["no model", { usage: { prompt_tokens: 1, completion_tokens: 1 }, choices: [{ message: { content: verdict }, finish_reason: "stop" }] }, /no model identity/],
+  ] as const;
+  for (const [name, response, error] of cases) {
+    it(`fails a ${name} call instead of counting its verdict`, async () => {
+      const calibrationCase = prepareCalibrationCases(publicScorecardFixture()).nonpreference[0]!;
+      const chat = (async () => response) as unknown as ChatFn;
+      await expect(judgeCalibrationCase(calibrationCase, chat, { model: "test-judge" })).rejects.toThrow(error);
+    });
+  }
 });
