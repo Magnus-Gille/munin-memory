@@ -10,6 +10,17 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- `munin-admin oauth-clients rewrap-secrets [--dry-run]` re-encrypts stored
+  confidential OAuth client secrets from an old wrap key to a new one in a single
+  atomic (immediate transaction), idempotent, audit-logged operation (MUNIN-438). Keys come from
+  `MUNIN_OAUTH_WRAP_KEY_OLD`/`MUNIN_OAUTH_WRAP_KEY_NEW` or 0600 key files, never
+  argv. Runbook: `docs/oauth-wrap-key-rotation.md`. `--dry-run` opens the database
+  read-only. The old key is used byte-exact (the server does not trim a
+  `MUNIN_API_KEY` fallback); the new key is trimmed like the server trims it.
+- `munin-admin oauth-clients remove <id> --purge` also deletes the client
+  registration and its wrapped secret (audit event `oauth_client_purge`), so a client
+  wrapped under a lost key no longer blocks `rewrap-secrets`.
+
 - **Unattended generated-decision retrieval evaluation.** A seeded Swedish fact
   generator supplies known source references without user annotation. The
   evaluation compares raw lexical retrieval with production ranking, checks
@@ -58,6 +69,12 @@ changelog is the canonical record of what moved.
   untrusted-content verdict is taken from the full stored content and from the
   shortened body (a cut can turn clean text into an instruction-shaped phrase);
   either verdict wraps the shortened body in the envelope. This completes MUNIN-278 item 7.
+
+### Changed
+
+
+- The server now logs a one-time warning when the OAuth client-secret wrap key
+  falls back to `MUNIN_API_KEY` (no dedicated `MUNIN_OAUTH_CLIENT_SECRET_KEY`).
 
 ### Fixed
 
