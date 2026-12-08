@@ -66,9 +66,9 @@ a different, empty one.
    under a different key (e.g. registered after a bearer rotation): re-run the
    command in two passes (old=A, new=B, then old=B, new=final). If that client's key
    is lost, deregister it completely with
-   `munin-admin oauth-clients remove <id> --purge` (revokes its tokens and codes,
-   deletes the registration and its ciphertext; check `oauth-clients list` no longer
-   shows it), re-run the dry run, and have the client register again afterwards.
+   `munin-admin oauth-clients remove <id> --purge --db "$DB"` (revokes its tokens and
+   codes, deletes the registration and its ciphertext; check
+   `munin-admin oauth-clients list --db "$DB"` no longer shows it), re-run the dry run, and have the client register again afterwards.
    Plain `remove` keeps the registration row, so the rewrap would still abort.
 
    Key bytes: the **old** key is used exactly as given, because the server uses a
@@ -107,13 +107,23 @@ a different, empty one.
 
 ## Rollback
 
-Stop the service, restore `~/memory.db.pre-wrap-rotation` over the DB (remove stale
-`-wal`/`-shm` files), restore `~/munin-memory/.env.pre-wrap-rotation` over `.env`, start the service. If the
-re-wrap itself failed it was a single transaction, so the DB is unchanged and the
-step can simply be re-run after fixing the cause.
+If the re-wrap itself failed it was a single transaction, so the DB is unchanged and
+the step can simply be re-run after fixing the cause.
+
+After the service has run on the new key, roll back by **re-wrapping in reverse**,
+not by restoring the backup: a restore would discard every write since the restart
+and bring back OAuth tokens and codes that were consumed or revoked since. Stop the
+service, run steps 4 and 5 with the files swapped
+(`--old-key-file ~/wrap-new.key --new-key-file ~/wrap-old.key`, both with
+`--db "$DB"`), restore `~/munin-memory/.env.pre-wrap-rotation` over `.env`, and start
+the service. This needs both key files, so keep them until step 7 has passed.
+
+Restore `~/memory.db.pre-wrap-rotation` (removing stale `-wal`/`-shm` files) only for
+disaster recovery, for example when the DB is damaged, and only with the service
+stopped. Accept that later writes are lost.
 
 ## Alternative
 
 Without the command, deregister confidential clients
-(`munin-admin oauth-clients remove <id> --purge`) and have them register again under
+(`munin-admin oauth-clients remove <id> --purge --db "$DB"`) and have them register again under
 the new key.
