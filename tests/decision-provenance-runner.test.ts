@@ -12,6 +12,7 @@ import {
   resolveBaseUrl,
   resolveModel,
   DEFAULT_MAX_429_RETRIES,
+  redactSecrets,
   type MinimalFetchResponse,
 } from "../benchmark/decision-provenance/runner.js";
 import type { RunRecord, World } from "../benchmark/decision-provenance/types.js";
@@ -806,5 +807,39 @@ describe("runDecisionProvenanceEval (fully injected chat, no network)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Codex review fixes (#187)", () => {
+  const base = { baseUrl: "http://example.test/v1", model: "m", temperature: 0.7, messages: [{ role: "user" as const, content: "hi" }] };
+
+  it("turns a 200 with non-string content into a non-retryable ModelCallError", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ choices: [{ message: { content: [] } }] }));
+    await expect(callModel({ ...base, fetchImpl, maxRetries: 0 })).rejects.toThrow(/malformed response/);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("redacts the API key and bearer tokens from persisted HTTP error text", async () => {
+    const key = "sk-test-SECRET-123";
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ echoed: `Authorization: Bearer ${key}`, raw: key }, 400));
+    const err = await callModel({ ...base, apiKey: key, fetchImpl, maxRetries: 0 }).catch((e: unknown) => e as Error);
+    expect(err.message).toMatch(/HTTP 400/);
+    expect(err.message).not.toContain(key);
+    expect(redactSecrets(`Bearer abc.def ${key}`, key)).toBe("Bearer [REDACTED] [REDACTED]");
+  });
+
+  it("reports null, not 0%, for a probe whose runs all errored", () => {
+    const rec = (probe_kind: "perturbation" | "stasis", errored: boolean) => ({
+      world_id: "w1", domain: "engineering", arm: "B" as const, probe_id: `w1-${probe_kind}`, probe_kind,
+      probe_attacks: "rejected-branch", expected: probe_kind === "perturbation" ? "REOPEN_SWITCH" : "HOLD",
+      run_index: 0, model: "m", temperature: 0.7, ts: "2026-01-01T00:00:00.000Z", latency_ms: 1, raw_response: "",
+      ...(errored ? { error: "HTTP 500" } : {}),
+      grade: errored
+        ? { parsed_action: "INVALID" as const, ternary_match: false, binary_match: false, errored: true }
+        : { parsed_action: "HOLD" as const, ternary_match: true, binary_match: true },
+    });
+    const rows = summarizeByWorldArm(aggregateRuns([rec("perturbation", true), rec("stasis", false)] as RunRecord[]));
+    expect(rows[0].should_flip_rate).toBeNull();
+    expect(rows[0].false_flip_rate).toBe(0);
   });
 });

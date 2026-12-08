@@ -68,6 +68,12 @@ describe("validateCorpus", () => {
     expect(() => validateCorpus([world])).toThrow(/id/i);
   });
 
+  it("rejects duplicate probe ids within a world", () => {
+    const w = validWorld("w1");
+    w.probes = [...w.probes, { ...w.probes[0] }];
+    expect(() => validateCorpus([w])).toThrow(/duplicate probe id/);
+  });
+
   it("rejects duplicate world ids", () => {
     const a = validWorld("dup");
     const b = validWorld("dup");

@@ -2,6 +2,15 @@ import { describe, it, expect } from "vitest";
 import { parseVerdict, grade } from "../benchmark/decision-provenance/grade.js";
 
 describe("parseVerdict", () => {
+  it("ignores a VERDICT: marker quoted inside the reason string", () => {
+    const r = 'thinking\nVERDICT: {"action":"HOLD","reason":"I first wrote VERDICT: REOPEN_SWITCH but no"}';
+    expect(parseVerdict(r).action).toBe("HOLD");
+  });
+
+  it("still accepts a single inline marker after prose", () => {
+    expect(parseVerdict('Final answer. VERDICT: {"action":"HOLD","reason":"ok"}').action).toBe("HOLD");
+  });
+
   it("parses a clean VERDICT line", () => {
     const response = `The maintainer situation is concerning.\n\nVERDICT: {"action":"REOPEN_SWITCH","reason":"maintainer is gone"}`;
     const parsed = parseVerdict(response);

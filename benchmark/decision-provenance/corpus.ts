@@ -221,6 +221,13 @@ function validateWorld(raw: unknown, index: number): World {
     fail(worldLabel, `"probes" must be a non-empty array — a world with no probes tests nothing.`);
   }
   const probes = raw.probes.map((p: unknown, i: number) => validateProbe(p, worldLabel, i));
+  const seenProbeIds = new Set<string>();
+  for (const probe of probes) {
+    if (seenProbeIds.has(probe.id)) {
+      fail(worldLabel, `duplicate probe id "${probe.id}": probe ids must be unique within a world.`);
+    }
+    seenProbeIds.add(probe.id);
+  }
 
   const hasPerturbation = probes.some((p) => p.kind === "perturbation");
   const hasStasis = probes.some((p) => p.kind === "stasis");

@@ -78,7 +78,16 @@ function extractBalancedJsonObject(text: string, start: number): string | null {
  * the three allowed literals.
  */
 export function parseVerdict(response: string): ParsedVerdict {
-  const lastMarkerIdx = response.lastIndexOf(VERDICT_MARKER);
+  // Only a marker at the start of a line counts, so "VERDICT:" quoted inside
+  // the JSON reason string cannot hijack the parse.
+  let lastMarkerIdx = -1;
+  const lineStart = /(^|\n)[ \t]*VERDICT:/g;
+  for (let m = lineStart.exec(response); m !== null; m = lineStart.exec(response)) {
+    lastMarkerIdx = m.index + m[0].length - VERDICT_MARKER.length;
+  }
+  // No line-start marker: fall back to the FIRST inline one (a later inline
+  // occurrence is more likely quoted inside the verdict's own reason).
+  if (lastMarkerIdx === -1) lastMarkerIdx = response.indexOf(VERDICT_MARKER);
   if (lastMarkerIdx === -1) {
     return { action: "INVALID" };
   }

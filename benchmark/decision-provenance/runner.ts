@@ -267,6 +267,13 @@ function parseRetryAfterMs(response: MinimalFetchResponse, bodyText: string): nu
   return DEFAULT_429_BACKOFF_MS;
 }
 
+/** Remove the API key and any bearer token from text that may be persisted. */
+export function redactSecrets(text: string, apiKey?: string | null): string {
+  let out = text;
+  if (apiKey) out = out.split(apiKey).join("[REDACTED]");
+  return out.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]");
+}
+
 async function attemptModelCall(opts: CallModelOptions): Promise<{ content: string; raw: unknown }> {
   const fetchImpl = opts.fetchImpl ?? defaultFetchImpl;
   const endpoint = `${opts.baseUrl}/chat/completions`;
@@ -296,7 +303,9 @@ async function attemptModelCall(opts: CallModelOptions): Promise<{ content: stri
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
+    // Error bodies end up in JSONL reports: never let a proxy that echoes
+    // request headers write the API key into them.
+    const text = redactSecrets(await response.text().catch(() => ""), opts.apiKey);
     const status = response.status;
     if (status === 429) {
       throw new ModelCallError(
@@ -323,7 +332,17 @@ async function attemptModelCall(opts: CallModelOptions): Promise<{ content: stri
     );
   }
 
-  const content = json.choices?.[0]?.message?.content ?? "";
+  // Validate the shape at runtime: a 200 with an unexpected body (e.g.
+  // `content: []`) must become an errored cell, not crash the whole sweep.
+  const message = (json as { choices?: unknown }).choices;
+  const first = Array.isArray(message) ? (message[0] as { message?: { content?: unknown } } | undefined) : undefined;
+  const content = first?.message?.content ?? "";
+  if (json === null || typeof json !== "object" || !Array.isArray(message) || typeof content !== "string") {
+    throw new ModelCallError(
+      `Decision-provenance runner: malformed response from ${endpoint}: expected choices[0].message.content to be a string.`,
+      false,
+    );
+  }
   return { content, raw: json };
 }
 
@@ -582,8 +601,10 @@ export function summarizeByWorldArm(aggregates: AggregateStats[]): WorldArmSumma
     rows.push({
       world_id: bucket[0].world_id,
       arm: bucket[0].arm,
-      should_flip_rate: mean(perturbations.map((a) => a.should_flip_rate ?? 0)),
-      false_flip_rate: mean(stasis.map((a) => a.false_flip_rate ?? 0)),
+      // Probes whose runs all errored have no rate; leave them out rather than
+      // counting them as 0%, and report null when nothing measurable is left.
+      should_flip_rate: mean(perturbations.map((a) => a.should_flip_rate).filter((x): x is number => typeof x === "number")),
+      false_flip_rate: mean(stasis.map((a) => a.false_flip_rate).filter((x): x is number => typeof x === "number")),
       binary_agreement_rate: mean(bucket.map((a) => a.binary_agreement_rate)) ?? 0,
       ternary_agreement_rate: mean(bucket.map((a) => a.ternary_agreement_rate)) ?? 0,
       invalid_count: bucket.reduce((s, a) => s + a.invalid_count, 0),
