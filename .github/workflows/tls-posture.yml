@@ -1,0 +1,79 @@
+name: TLS posture
+
+# Scheduled off-host check of the public Munin endpoint (MUNIN-458).
+# Runs scripts/check-tls-posture.mjs from a GitHub-hosted runner, so it does not
+# depend on huginmunin being up. Any non-zero result fails the job, which makes
+# GitHub send its scheduled-workflow failure notification:
+#   exit 1 warn  - hybrid PQ group not accepted, or leaf key type changed
+#   exit 2 fail  - ECDSA P-256 CA in the served chain
+#   exit 3 error - connection or chain-verification failure
+# Use workflow_dispatch with a different expect_leaf_key to induce a failure.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      host:
+        description: Endpoint to check
+        default: munin-memory.gille.ai
+      expect_leaf_key:
+        description: Expected leaf key type
+        default: ec-prime256v1
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/tls-posture.yml
+      - scripts/check-tls-posture.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tls-posture-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tls-posture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Require an OpenSSL that can offer X25519MLKEM768
+        run: |
+          node -e '
+            const [maj, min] = process.versions.openssl.split(".").map(Number);
+            console.log(`node ${process.version}, OpenSSL ${process.versions.openssl}`);
+            if (maj < 3 || (maj === 3 && min < 5)) {
+              console.log(`::error::OpenSSL ${process.versions.openssl} cannot test the hybrid group; need 3.5+`);
+              process.exit(1);
+            }'
+      - name: Check served chain, hybrid group and leaf key
+        env:
+          HOST: ${{ inputs.host || 'munin-memory.gille.ai' }}
+          EXPECT_LEAF_KEY: ${{ inputs.expect_leaf_key || 'ec-prime256v1' }}
+        run: |
+          set +e
+          node scripts/check-tls-posture.mjs --host "$HOST" --expect-leaf-key "$EXPECT_LEAF_KEY" > result.json
+          code=$?
+          set -e
+          cat result.json
+          {
+            echo "### TLS posture: \`$HOST\` (exit $code)"
+            echo
+            echo '```json'
+            node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync("result.json","utf8")), null, 2))' || cat result.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$code" in
+            0) echo "TLS posture ok" ;;
+            1) echo "::error::TLS posture WARN for $HOST (hybrid group or leaf key changed); see the job summary" ;;
+            2) echo "::error::TLS posture FAIL for $HOST (ECDSA P-256 CA in served chain); see the job summary" ;;
+            *) echo "::error::TLS posture check could not complete for $HOST (exit $code)" ;;
+          esac
+          exit "$code"
