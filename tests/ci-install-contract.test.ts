@@ -4,7 +4,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const workflows = [".github/workflows/ci.yml", ".github/workflows/evidence-regression.yml"];
+const workflows = [
+  ".github/workflows/ci.yml",
+  ".github/workflows/evidence-regression.yml",
+  ".github/workflows/match-preview-holdout.yml",
+];
 
 describe("CI dependency install contract (#414)", () => {
   // onnxruntime-node (via @huggingface/transformers) downloads unused CUDA
