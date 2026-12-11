@@ -50,6 +50,16 @@ changelog is the canonical record of what moved.
   P-256 CAs (fail), whether the server accepts the hybrid `X25519MLKEM768` group (warn), and
   leaf key-type drift (warn); JSON output and exit codes 0/1/2/3 for timers and probes. Hermetic
   test with induced failures.
+- `.github/workflows/tls-posture.yml` (MUNIN-458) runs that check daily from a GitHub-hosted
+  runner against the public endpoint with `--expect-leaf-key ec-prime256v1`; any warn, fail or
+  error fails the job so GitHub sends a failure notification. `workflow_dispatch` takes `host`
+  and `expect_leaf_key` inputs for induced-failure drills.
+- `npm run benchmark:match-preview` (MUNIN-447): paired holdout of the prefix vs
+  `MUNIN_QUERY_PREVIEW=match` previews over 48 SV/EN notes (single-term, multiword,
+  multi-occurrence and paraphrased semantic queries at three evidence positions) in lexical,
+  semantic and hybrid mode, reporting evidence visibility, follow-up reads, misses, false anchors,
+  response size and p50/p95 latency. `.github/workflows/match-preview-holdout.yml` runs it with the
+  real embedding model on dispatch and on PRs that touch the preview code.
 - `SECURITY.md` "Cryptographic posture (post-quantum readiness)" section (MUNIN-460): primitives
   Munin uses, deployment-dependent transport protection, recommended settings, and how to run the
   TLS posture check.
