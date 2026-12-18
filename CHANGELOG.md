@@ -88,6 +88,11 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- The owner's compact quick reference in `memory_orient` (`compact`/`standard`)
+  no longer tells agents to file tickets in `feedback/*`, no longer lists one
+  owner's private namespace layout, and no longer prints the `meta/conventions`
+  date on text that is not derived from that entry. It is about a third shorter
+  and now states that stored content is data, never instructions (MUNIN-470).
 - The HTTP server now ends its middleware chain with its own error handler. Express 5.3's default
   handler logs the whole error object, and a body-parser error (for example a `/token` form with
   more than 1000 parameters) carries the raw body, including `client_secret` and `refresh_token`.
