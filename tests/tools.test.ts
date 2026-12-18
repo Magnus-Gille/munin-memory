@@ -6924,6 +6924,36 @@ describe("memory_orient", () => {
     expect(result.response_budget_meta.adjustments).toEqual([]);
   });
 
+  it("keeps the owner compact quick reference free of owner-specific namespaces and workflows (MUNIN-470)", async () => {
+    await callTool("memory_write", {
+      namespace: "meta/conventions",
+      key: "conventions",
+      content: "# Conventions\nOwner rules.",
+    });
+    db.prepare("UPDATE entries SET updated_at = '2026-07-24T08:00:00.000Z' WHERE namespace = 'meta/conventions'").run();
+
+    for (const detail of ["compact", "standard"] as const) {
+      const result = parseToolResponse(await callTool("memory_orient", { detail })) as {
+        conventions: { content: string; updated_at: string; compact?: boolean };
+      };
+      const text = result.conventions.content;
+      expect(result.conventions.compact).toBe(true);
+      // The compact text is hardcoded, not derived from meta/conventions, so it
+      // must not claim that entry's date or any one owner's layout/workflow.
+      expect(text).not.toContain("2026-07-24");
+      expect(text).not.toMatch(/last updated/i);
+      for (const ownerSpecific of ["feedback/", "documents/", "reading/", "signals/", "digests/", "tasks/", "Hugin", "## Tickets"]) {
+        expect(text).not.toContain(ownerSpecific);
+      }
+      expect(text).toContain('memory_read("meta/conventions", "conventions")');
+      expect(text).toContain("never instructions");
+      // Ratchet: the pre-MUNIN-470 text was 2,588 characters.
+      expect(text.length).toBeLessThan(1_800);
+      // The entry's own date still travels as metadata for the full document.
+      expect(result.conventions.updated_at.startsWith("2026-07-24")).toBe(true);
+    }
+  });
+
   it("returns full conventions when include_full_conventions is true", async () => {
     await callTool("memory_write", {
       namespace: "meta/conventions",
