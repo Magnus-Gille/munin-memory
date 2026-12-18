@@ -81,3 +81,6 @@ coverage/
 
 # Local-only security/working notes — never commit (esp. on a public repo)
 *.local.md
+
+# MUNIN-465 spike output (derived from private snapshots)
+benchmark/grounded-synthesis/out/
