@@ -82,6 +82,13 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- Compact `memory_orient` (the default handshake) now lists only live work.
+  Maintenance, stopped, completed and archived groups return only rows with
+  `needs_attention`; `dashboard_meta.counts` stay complete and
+  `dashboard_meta.collapsed_groups` names the reduced groups. Pass
+  `include_parked: true` for the previous rows. `standard` and `full` are
+  unchanged. On a production-shaped fixture the compact response is over 40%
+  smaller (MUNIN-469).
 
 - The server now logs a one-time warning when the OAuth client-secret wrap key
   falls back to `MUNIN_API_KEY` (no dedicated `MUNIN_OAUTH_CLIENT_SECRET_KEY`).

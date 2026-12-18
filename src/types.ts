@@ -136,6 +136,7 @@ export interface OrientParams extends ListParams {
   dashboard_limit_per_group?: number;
   namespace_limit?: number;
   include_namespaces?: boolean;
+  include_parked?: boolean;
   response_character_budget?: number;
 }
 
