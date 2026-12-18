@@ -6991,7 +6991,8 @@ describe("memory_orient", () => {
     await callTool("memory_write", { namespace: "projects/e", key: "status", content: "In maint", tags: ["maintenance"] });
     await callTool("memory_write", { namespace: "clients/f", key: "status", content: "Client active", tags: ["active"] });
 
-    const raw = await callTool("memory_orient", {});
+    // include_parked: compact otherwise collapses parked groups to counts (MUNIN-469).
+    const raw = await callTool("memory_orient", { include_parked: true });
     const result = parseToolResponse(raw) as {
       dashboard: Record<string, Array<{ namespace: string }>>;
     };
@@ -7476,6 +7477,78 @@ describe("memory_orient", () => {
     for (const entry of result.dashboard.active as Array<{ synthesis?: unknown }>) {
       expect(entry.synthesis).toBeUndefined();
     }
+  });
+
+  describe("compact dashboard lists only live work (MUNIN-469)", () => {
+    const PARKED = ["maintenance", "stopped", "completed", "archived"] as const;
+    const statusText = (ns: string) =>
+      `## Phase: ${ns} is in a representative phase\n\nA status body long enough to look like production, with a decision summary and next steps for ${ns}.`;
+
+    async function seedProductionShape() {
+      const shape: Record<string, number> = { active: 10, blocked: 3, maintenance: 8, stopped: 8, completed: 9, archived: 10 };
+      for (const [lifecycle, count] of Object.entries(shape)) {
+        for (let i = 0; i < count; i++) {
+          const namespace = `projects/${lifecycle}-${i}`;
+          await callTool("memory_write", { namespace, key: "status", content: statusText(namespace), tags: [lifecycle] });
+        }
+      }
+      return shape;
+    }
+
+    type CompactOrient = {
+      dashboard: Record<string, Array<{ namespace: string; needs_attention?: boolean }>>;
+      dashboard_meta: { counts: Record<string, number>; truncated_groups: string[]; collapsed_groups?: string[]; collapsed_hint?: string };
+    };
+
+    it("returns parked groups as counts only by default and lists them with include_parked", async () => {
+      const shape = await seedProductionShape();
+
+      const compactRaw = await callTool("memory_orient", { detail: "compact" });
+      const compact = parseToolResponse(compactRaw) as CompactOrient;
+      expect(compact.dashboard.active).toHaveLength(10);
+      expect(compact.dashboard.blocked).toHaveLength(3);
+      for (const group of PARKED) {
+        expect(compact.dashboard[group]).toEqual([]);
+        // Counts are unchanged, so nothing disappears silently.
+        expect(compact.dashboard_meta.counts[group]).toBe(shape[group]);
+      }
+      expect(compact.dashboard_meta.collapsed_groups).toEqual([...PARKED]);
+      expect(compact.dashboard_meta.collapsed_hint).toContain("include_parked");
+
+      const expandedRaw = await callTool("memory_orient", { detail: "compact", include_parked: true });
+      const expanded = parseToolResponse(expandedRaw) as CompactOrient;
+      for (const group of PARKED) {
+        expect(expanded.dashboard[group]).toHaveLength(Math.min(shape[group], 10));
+      }
+      expect(expanded.dashboard_meta.collapsed_groups).toBeUndefined();
+      expect(expanded.dashboard_meta.collapsed_hint).toBeUndefined();
+
+      // Acceptance: at least 40% smaller in characters on a production-shaped store.
+      const compactChars = (compactRaw as { content: Array<{ text: string }> }).content[0].text.length;
+      const expandedChars = (expandedRaw as { content: Array<{ text: string }> }).content[0].text.length;
+      expect(compactChars).toBeLessThanOrEqual(expandedChars * 0.6);
+    });
+
+    it("never drops needs_attention rows from a parked group", async () => {
+      await seedProductionShape();
+      db.prepare("UPDATE entries SET valid_until = '2020-01-01T00:00:00.000Z' WHERE namespace = 'projects/stopped-3' AND key = 'status'").run();
+
+      const compact = parseToolResponse(await callTool("memory_orient", { detail: "compact" })) as CompactOrient;
+      expect(compact.dashboard.stopped.map((entry) => entry.namespace)).toEqual(["projects/stopped-3"]);
+      expect(compact.dashboard.stopped[0].needs_attention).toBe(true);
+      expect(compact.dashboard_meta.counts.stopped).toBe(8);
+      expect(compact.dashboard_meta.collapsed_groups).toContain("stopped");
+    });
+
+    it("leaves standard and full dashboards unchanged", async () => {
+      await seedProductionShape();
+      for (const detail of ["standard", "full"] as const) {
+        const result = parseToolResponse(await callTool("memory_orient", { detail })) as CompactOrient;
+        expect(result.dashboard.stopped).toHaveLength(8);
+        expect(result.dashboard.archived).toHaveLength(10);
+        expect(result.dashboard_meta.collapsed_groups).toBeUndefined();
+      }
+    });
   });
 
   it("compact mode extracts clean phase one-liner from markdown status", async () => {

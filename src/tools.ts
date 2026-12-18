@@ -2220,6 +2220,7 @@ import {
 import { compactToolResponseText, isToolEnabled, resolveResponseMode, resolveToolProfile, type ToolProfile } from "./surface.js";
 import { matchPreview, queryPreviewMode } from "./match-preview.js";
 const DEFAULT_ORIENT_DETAIL: OrientDetail = "compact";
+const ORIENT_PARKED_LIFECYCLES: ReadonlySet<string> = new Set(["maintenance", "stopped", "completed", "archived"]);
 const DEFAULT_ORIENT_RESPONSE_CHARACTER_BUDGET = 24_000;
 const MIN_ORIENT_RESPONSE_CHARACTER_BUDGET = 4_000;
 const MAX_ORIENT_RESPONSE_CHARACTER_BUDGET = 120_000;
@@ -7049,7 +7050,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "memory_orient",
     description:
-      `\`memory_orient\` is the session handshake: call it as the first memory operation of every conversation when it is callable. If deferred tool discovery did not expose it, use \`memory_status\` or \`memory_resume\` instead. Returns conventions, a dashboard computed from projects/* and clients/* status entries (grouped by lifecycle; demo and finished task namespaces hidden), maintenance suggestions, and optionally a namespace overview. \`detail\`: \`${DEFAULT_ORIENT_DETAIL}\` (default) for routine handshakes; \`beginner\` for the mental model, tool index, workflows and safe write examples without live data; \`standard\`/\`full\` for more. Follow with \`memory_resume\` for a targeted pack.`,
+      `\`memory_orient\` is the session handshake: call it as the first memory operation of every conversation when it is callable. If deferred tool discovery did not expose it, use \`memory_status\` or \`memory_resume\` instead. Returns conventions, a lifecycle-grouped dashboard of tracked statuses, maintenance suggestions, and optionally a namespace overview. \`detail\`: \`${DEFAULT_ORIENT_DETAIL}\` (default) for routine handshakes; \`beginner\` for the mental model and examples without live data; \`standard\`/\`full\` for more. Follow with \`memory_resume\` for a targeted pack.`,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -7057,7 +7058,7 @@ const TOOL_DEFINITIONS = [
           type: "string",
           enum: ["beginner", "compact", "standard", "full"],
           description:
-            "`compact`: phase one-liner per dashboard entry, no namespace list. `beginner`: no live data. `standard`: adds synthesis and cross-reference counts. `full`: full cross-references and conventions.",
+            "`compact`: one-liners for live work (parked groups as counts), no namespace list. `beginner`: no live data. `standard`: adds synthesis and cross-reference counts. `full`: full cross-references and conventions.",
         },
         include_demo: {
           type: "boolean",
@@ -7071,10 +7072,14 @@ const TOOL_DEFINITIONS = [
           type: "boolean",
           description: "Deprecated alias for `detail: \"full\"`.",
         },
+        include_parked: {
+          type: "boolean",
+          description: "Compact: list maintenance/stopped/completed/archived rows too.",
+        },
         dashboard_limit_per_group: {
           type: "integer",
           description:
-            "Max entries per lifecycle group. Default 10. `dashboard_meta` reports true counts and truncated groups.",
+            "Max entries per lifecycle group. Default 10; `dashboard_meta` has true counts.",
         },
         namespace_limit: {
           type: "integer",
@@ -8834,8 +8839,23 @@ export function registerTools(
 
               const dashboardCounts: Record<string, number> = {};
               const truncatedGroups: string[] = [];
-              for (const [groupName, entries] of Object.entries(dashboard)) {
+              // MUNIN-469: orient is the always-loaded layer, so compact lists
+              // only live work. Parked groups keep their true count (computed
+              // above the reduction, so a hidden group reveals nothing new) and
+              // their needs_attention rows; the rest is one include_parked away.
+              const collapsedGroups: string[] = [];
+              const collapseParked = detail === "compact" && orientArgs.include_parked !== true;
+              for (const groupName of Object.keys(dashboard)) {
+                let entries = dashboard[groupName];
                 dashboardCounts[groupName] = entries.length;
+                if (collapseParked && ORIENT_PARKED_LIFECYCLES.has(groupName) && entries.length > 0) {
+                  const kept = entries.filter((entry) => entry.needs_attention === true);
+                  if (kept.length < entries.length) {
+                    dashboard[groupName] = kept;
+                    collapsedGroups.push(groupName);
+                  }
+                }
+                entries = dashboard[groupName];
                 if (dashboardLimit !== undefined && entries.length > dashboardLimit) {
                   dashboard[groupName] = entries.slice(0, dashboardLimit);
                   truncatedGroups.push(groupName);
@@ -8846,6 +8866,12 @@ export function registerTools(
               response.dashboard_meta = {
                 counts: dashboardCounts,
                 truncated_groups: truncatedGroups,
+                ...(collapsedGroups.length > 0
+                  ? {
+                      collapsed_groups: collapsedGroups,
+                      collapsed_hint: "Collapsed groups list only needs_attention rows; counts are complete. Pass include_parked:true to list them.",
+                    }
+                  : {}),
               };
 
               // Curated overlay (meta/workbench-notes) — owner only

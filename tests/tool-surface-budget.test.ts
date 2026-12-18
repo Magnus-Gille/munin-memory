@@ -20,7 +20,8 @@ import { createTestStorage } from "./helpers/test-storage.js";
 // Raised 31_200 -> 31_330 deliberately (MUNIN-278 item 7) for `max_chars` on
 // memory_read/memory_read_batch: two description-less integer schemas plus one
 // clause per tool description. The core profile stays within its budget.
-const MAX_TOOLS_LIST_CHARS = 31_330;
+// Lowered 31_330 -> 31_320 (MUNIN-469): `include_parked` on memory_orient was paid for by trimming orient prose.
+const MAX_TOOLS_LIST_CHARS = 31_320;
 const MAX_SINGLE_TOOL_CHARS = 4_000;
 // MUNIN_TOOL_PROFILE=core (MUNIN-434): the eight everyday tools.
 const MAX_CORE_TOOLS_LIST_CHARS = 16_100;

@@ -236,7 +236,7 @@ describe("compact response mode", () => {
     process.env.MUNIN_RESPONSE_MODE = "compact";
     const server = makeServer();
     await seed(server);
-    const o = await call(server, "memory_orient", {});
+    const o = await call(server, "memory_orient", { include_parked: true });
     const dashboard = o.json.dashboard as Record<string, Array<Record<string, unknown>>>;
     expect(Object.keys(dashboard).sort()).toEqual(["active", "stopped"]);
     expect(dashboard.active[0]).toHaveProperty("updated_at");
@@ -245,6 +245,13 @@ describe("compact response mode", () => {
     expect(o.json).toHaveProperty("getting_started");
     expect(o.json).toHaveProperty("librarian_summary");
     expect(o.json).not.toHaveProperty("response_budget_meta");
+
+    // Default compact collapses the parked group (MUNIN-469): the empty group is
+    // dropped, but its count and the collapse marker survive compaction.
+    const live = await call(server, "memory_orient", {});
+    expect(Object.keys(live.json.dashboard as object)).toEqual(["active"]);
+    expect(live.json).toHaveProperty("dashboard_meta.counts.stopped", 1);
+    expect(live.json).toHaveProperty("dashboard_meta.collapsed_groups", ["stopped"]);
   });
 
   it("compacts write acks without hiding intake flags or the stored classification", async () => {
