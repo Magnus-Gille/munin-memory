@@ -81,3 +81,4 @@ coverage/
 
 # Local-only security/working notes — never commit (esp. on a public repo)
 *.local.md
+!docs/crypto-agility-audit.md
