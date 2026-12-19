@@ -50,6 +50,7 @@ Prefer these over expanding this file:
 - Read a local `STATUS.md`, `PROGRESS.md`, or `TODO.md` before resuming substantial repository work when one exists.
 - Persist decisions with rationale at natural breakpoints. Project execution detail belongs in the local state file; cross-environment summary belongs in `projects/munin-memory/status`.
 - Read current status before overwriting it and use compare-and-swap via `expected_updated_at` where supported.
+- Claim trial (2026-12-19 to 2027-01-02, MUNIN-472): before starting a ticket, PR, migration or deploy here, claim it with `memory_write("claims/munin-memory", "<ref>", create_if_absent: true, valid_until: now+2h)` and release it when done. The full rule is in Munin `meta/conventions` (section Claims). Log course changes or duplicate work with tag `topic:claim-trial`.
 - Plane project `MUNIN` tickets (https://tickets.gille.ai) are the task/bug tracker. Munin stores project phase, decisions, rationale, and durable context—not a duplicate issue backlog. GitHub Issues on this public repo are only an intake for outside reports; an agent moves an actionable report into a Plane ticket and closes the GitHub issue with a link to it.
 
 ## Non-negotiable invariants
