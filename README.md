@@ -219,6 +219,7 @@ All configuration is via environment variables. Copy `.env.example` for a starti
 | `MUNIN_TOOL_PROFILE` | `full` | `core` exposes only the eight everyday tools; a comma-separated list selects an explicit set. This roughly halves the tool list re-sent with every model request. |
 | `MUNIN_RESPONSE_MODE` | `full` | `compact` drops redundant metadata from query, orient and write responses. Content, safety flags and degradation signals are kept. |
 | `MUNIN_QUERY_PREVIEW` | `prefix` | `match` shows a same-length `memory_query` preview window around the best literal match of the query instead of the first 500 chars, and adds `content_preview_offset`. Ranking and returned entries are unchanged. |
+| `MUNIN_STATUS_LOG_TAIL` | `false` | Experimental. `true` adds `logs_since_status` and up to five short previews of newer logs when a tracked project status is read. |
 | `MUNIN_ANALYTICS_EXCLUDE_NAMESPACES` | `tasks/*` | Namespaces whose successful calls are left out of usage analytics. Comma-separated patterns; empty records everything. Failed calls are always recorded. |
 | `MUNIN_EMBEDDINGS_ENABLED` | `true` | Enable semantic search |
 | `MUNIN_EMBEDDINGS_MODEL` | profile-dependent; otherwise `Xenova/bge-small-en-v1.5` | Local embedding model |

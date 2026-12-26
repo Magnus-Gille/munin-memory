@@ -2675,6 +2675,59 @@ function markDormant(
   });
 }
 
+const STATUS_LOG_TAIL_PREVIEWS = 5;
+const STATUS_LOG_TAIL_PREVIEW_CHARS = 200;
+
+/** Opt-in until the resumption test in MUNIN-481 decides whether it helps. */
+function isStatusLogTailEnabled(): boolean {
+  return process.env.MUNIN_STATUS_LOG_TAIL === "true";
+}
+
+/**
+ * Logs written in a tracked project, or below it, after its status was last
+ * updated (MUNIN-466). Access and classification are applied before counting, so
+ * neither the count nor the previews reveal hidden logs, and hidden logs leave no
+ * redaction rows behind.
+ */
+function getLogsSinceStatus(
+  db: Database.Database,
+  ctx: AccessContext,
+  status: ReturnType<typeof parseEntry>,
+): ReturnType<typeof parseEntry>[] {
+  if (status.key !== "status" || !isTrackedNamespace(status.namespace, resolveTrackedPatterns(db, ctx))) return [];
+  const prefix = `${status.namespace}/`;
+  const rows = db.prepare(
+    `SELECT * FROM entries
+     WHERE entry_type = 'log' AND is_current = 1 AND created_at > ?
+       AND (namespace = ? OR substr(namespace, 1, ?) = ?)
+     ORDER BY created_at DESC, rowid DESC`,
+  ).all(status.updated_at, status.namespace, prefix.length, prefix) as Entry[];
+  const maxClassification = isLibrarianEnabled() ? getContextMaxClassification(ctx) : undefined;
+  return rows
+    .filter((row) =>
+      canRead(ctx, row.namespace)
+      && (maxClassification === undefined || classificationAllowed(row.classification, maxClassification)))
+    .map(parseEntry)
+    .filter((log) => !log.tags.includes("code-health:evidence-v1"));
+}
+
+/** Newest logs a status does not account for, as unconfirmed events next to it. */
+function buildStatusLogTail(logs: ReturnType<typeof parseEntry>[]): Record<string, unknown> {
+  return {
+    note: "Logged after this status was updated, newest first. Unconfirmed events: check them before relying on the status.",
+    newest: logs.slice(0, STATUS_LOG_TAIL_PREVIEWS).map((log) => {
+      const preview = safenEntryPreview(log.content, log.tags, STATUS_LOG_TAIL_PREVIEW_CHARS);
+      return {
+        id: log.id,
+        namespace: log.namespace,
+        created_at: log.created_at,
+        content_preview: preview.text,
+        ...(preview.untrusted ? { untrusted_content: true } : {}),
+      };
+    }),
+  };
+}
+
 function clampOptionalLimit(value: unknown, max: number): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   return Math.min(Math.max(Math.floor(value), 1), max);
@@ -11591,6 +11644,13 @@ export function registerTools(
                 if (isStale(parsed.updated_at)) {
                   response.stale = true;
                 }
+                if (isStatusLogTailEnabled() && normalizedAsOf === undefined) {
+                  const newerLogs = getLogsSinceStatus(db, ctx, parsed);
+                  if (newerLogs.length > 0) {
+                    response.logs_since_status = newerLogs.length;
+                    response.log_tail = buildStatusLogTail(newerLogs);
+                  }
+                }
                 // Attach freshness metadata when reading a synthesis entry
                 if (key === "synthesis") {
                   const synthesisMeta = getConsolidationMetadata(db, namespace);
@@ -11681,6 +11741,10 @@ export function registerTools(
                   }
                   if (isStale(parsed.updated_at)) {
                     result.stale = true;
+                  }
+                  if (isStatusLogTailEnabled()) {
+                    const newerLogs = getLogsSinceStatus(db, ctx, parsed).length;
+                    if (newerLogs > 0) result.logs_since_status = newerLogs;
                   }
                   // Analytics: log opened_result outcome (mirrors memory_read behaviour)
                   if (sessionId) {
