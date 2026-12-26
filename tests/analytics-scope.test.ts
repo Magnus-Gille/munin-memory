@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import type Database from "better-sqlite3";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { isAnalyticsExcludedCall, isAnalyticsExcludedNamespace } from "../src/analytics-scope.js";
+import { ownerContext } from "../src/access.js";
 import { initDatabase, writeState } from "../src/db.js";
 import { registerTools } from "../src/tools.js";
 import { createTestStorage } from "./helpers/test-storage.js";
@@ -92,6 +93,24 @@ describe("tool calls", () => {
     expect(count("retrieval_outcomes")).toBe(1);
     expect(count("retrieval_events")).toBe(1);
     expect(count("tool_calls")).toBe(2);
+  });
+
+  it("stores the authenticated client and the single namespace, not what the caller claims", async () => {
+    const ctx = { ...ownerContext(), clientId: "client-a" };
+    server = new Server({ name: "test", version: "0" }, { capabilities: { tools: {} } });
+    registerTools(server, db, "analytics-scope-session", ctx);
+    const read = (namespace: string) => ({ namespace, key: "status" });
+    await call("memory_read", { ...read("projects/a"), client_id: "forged", clientId: "forged" });
+    await call("memory_read_batch", { reads: [read("projects/b"), read("projects/b")] });
+    await call("memory_read_batch", { reads: [read("projects/b"), read("projects/c")] });
+    await call("memory_read", read("not a namespace!"));
+    const rows = db.prepare("SELECT client_id, namespace FROM tool_calls ORDER BY rowid").all();
+    expect(rows).toEqual([
+      { client_id: "client-a", namespace: "projects/a" },
+      { client_id: "client-a", namespace: "projects/b" },
+      { client_id: "client-a", namespace: null },
+      { client_id: "client-a", namespace: null },
+    ]);
   });
 
   it("still records failures in excluded namespaces", async () => {

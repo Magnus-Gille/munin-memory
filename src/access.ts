@@ -36,6 +36,8 @@ export interface AccessContext {
   accessibleNamespaces: NamespaceRule[];
   maxClassification?: ClassificationLevel;
   transportType?: TransportType;
+  /** Client the HTTP layer authenticated. Telemetry only; never an access input. */
+  clientId?: string;
 }
 
 // ---------------------------------------------------------------------------

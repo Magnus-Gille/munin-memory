@@ -1,5 +1,8 @@
 import { namespaceMatchesPattern } from "./access.js";
 
+/** Same shape as the namespace tool schema, bounded so junk input is not stored. */
+const NAMESPACE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9/_-]{0,199}$/;
+
 /**
  * Namespaces whose traffic is not recorded in usage analytics.
  *
@@ -26,17 +29,27 @@ export function isAnalyticsExcludedNamespace(namespace: string | null | undefine
   );
 }
 
+/** Namespaces a tool call names, or undefined when it names none or is malformed. */
+function namedNamespaces(args: unknown): string[] | undefined {
+  if (typeof args !== "object" || args === null) return undefined;
+  const { namespace, reads } = args as { namespace?: unknown; reads?: unknown };
+  if (typeof namespace === "string") return [namespace];
+  if (!Array.isArray(reads) || reads.length === 0) return undefined;
+  const targets = reads.map((read: unknown) => (read as { namespace?: unknown } | null)?.namespace);
+  return targets.every((target) => typeof target === "string") ? targets : undefined;
+}
+
 /**
  * True when every namespace a tool call names is excluded. Calls that name no
  * namespace, or mix excluded and ordinary ones, are recorded.
  */
 export function isAnalyticsExcludedCall(args: unknown): boolean {
-  if (typeof args !== "object" || args === null) return false;
-  const { namespace, reads } = args as { namespace?: unknown; reads?: unknown };
-  if (typeof namespace === "string") return isAnalyticsExcludedNamespace(namespace);
-  if (!Array.isArray(reads) || reads.length === 0) return false;
-  return reads.every((read: unknown) => {
-    const target = (read as { namespace?: unknown } | null)?.namespace;
-    return typeof target === "string" && isAnalyticsExcludedNamespace(target);
-  });
+  return namedNamespaces(args)?.every(isAnalyticsExcludedNamespace) ?? false;
+}
+
+/** The valid namespace a call names, when it names exactly one. */
+export function analyticsNamespace(args: unknown): string | undefined {
+  const named = new Set(namedNamespaces(args));
+  const [namespace] = named;
+  return named.size === 1 && NAMESPACE_PATTERN.test(namespace) ? namespace : undefined;
 }

@@ -484,7 +484,7 @@ describe("migration v29 — bind code-health receipts to retained records", () =
     runMigrations(db);
     const columns = db.prepare("PRAGMA table_info(write_receipts)").all() as Array<{ name: string; notnull: number }>;
     expect(columns.find(({ name }) => name === "code_health_record_id")).toMatchObject({ notnull: 0 });
-    expect(getSchemaVersion(db)).toBe(33);
+    expect(getSchemaVersion(db)).toBe(34);
     db.close();
   });
 
@@ -575,7 +575,7 @@ describe("migration v30 — repair managed-row FTS exclusion", () => {
 
     runMigrations(db);
 
-    expect(getSchemaVersion(db)).toBe(33);
+    expect(getSchemaVersion(db)).toBe(34);
     expect(find("livecodehealthmigrationtoken")).toHaveLength(0);
     expect(find("orphanedcodehealthmigrationtoken")).toHaveLength(0);
     expect(find("ordinarywebfetch")).toHaveLength(1);
@@ -1655,7 +1655,7 @@ describe("migration v32 — entries_au fires only for indexed columns (#412)", (
   it("declares the indexed column list in sqlite_master on fresh and upgraded databases", () => {
     const fresh = openRawDb();
     runMigrations(fresh);
-    expect(getSchemaVersion(fresh)).toBe(33);
+    expect(getSchemaVersion(fresh)).toBe(34);
     expect(triggerSql(fresh)).toMatch(/AFTER UPDATE OF content, namespace, key, tags, rowid ON entries\b/);
     fresh.close();
     cleanupTestDb();
@@ -1774,7 +1774,7 @@ describe("migration v32 — entries_au fires only for indexed columns (#412)", (
     const v32 = migrations.find(({ version }) => version === 32)!;
     db.transaction(() => v32.up(db))();
 
-    expect(getSchemaVersion(db)).toBe(33);
+    expect(getSchemaVersion(db)).toBe(34);
     expect(db.prepare("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'marker'").all()).toEqual(ftsBefore);
     expect(matchIds(db, "web fetch")).toEqual(["e1"]);
     expect(matchIds(db, "hidden")).toEqual([]);
@@ -1800,7 +1800,7 @@ describe("migration v33 — embedding claim ownership (MUNIN-170)", () => {
     const v33 = migrations.find(({ version }) => version === 33)!;
     db.transaction(() => v33.up(db))();
 
-    expect(getSchemaVersion(db)).toBe(33);
+    expect(getSchemaVersion(db)).toBe(34);
     const cols = (db.prepare("PRAGMA table_info(entries)").all() as Array<{ name: string }>).map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(["embedding_claimed_at", "embedding_claim_token"]));
     expect(

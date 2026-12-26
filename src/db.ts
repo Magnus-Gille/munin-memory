@@ -3926,6 +3926,10 @@ export function getInsightsByEntry(
 export interface ToolCallInput {
   sessionId?: string;
   principalId?: string;
+  /** Set by the server from the authenticated request, never from tool arguments. */
+  clientId?: string;
+  /** Namespace the call named, when it named exactly one. */
+  namespace?: string;
   toolName: string;
   success: boolean;
   errorType?: string;
@@ -3939,8 +3943,8 @@ export function logToolCall(
 ): void {
   try {
     db.prepare(
-      `INSERT INTO tool_calls (id, timestamp, session_id, principal_id, tool_name, success, error_type, response_size_bytes, duration_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tool_calls (id, timestamp, session_id, principal_id, tool_name, success, error_type, response_size_bytes, duration_ms, client_id, namespace)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       randomUUID(),
       nowUTC(),
@@ -3951,6 +3955,9 @@ export function logToolCall(
       input.errorType ?? null,
       input.responseSizeBytes ?? null,
       input.durationMs ?? null,
+      input.clientId ?? null,
+      // Telemetry must not retain credentials pasted into arguments (#409).
+      input.namespace ? redactSecrets(input.namespace) : null,
     );
   } catch {
     // Fire-and-forget: never fail the tool call

@@ -468,6 +468,18 @@ describe("stateless HTTP transport", () => {
     expect(event?.session_id).toMatch(/^[0-9a-f]{32}$/);
   });
 
+  it("records the authenticated client in tool_calls, not one named by the caller (MUNIN-484)", async () => {
+    insertOAuthRunToken("client-telemetry-token", "client-telemetry");
+    await callHttpTool("client-telemetry-token", 1, "memory_read", {
+      namespace: "projects/a", key: "status", client_id: "forged",
+    });
+    await callHttpTool(LEGACY_API_KEY, 2, "memory_read", { namespace: "projects/a", key: "status" });
+    expect(db.prepare("SELECT client_id, namespace FROM tool_calls ORDER BY rowid").all()).toEqual([
+      { client_id: "client-telemetry", namespace: "projects/a" },
+      { client_id: "legacy-bearer", namespace: "projects/a" },
+    ]);
+  });
+
   it("keeps unauthenticated requests rejected", async () => {
     await supertest(app)
       .post("/mcp")

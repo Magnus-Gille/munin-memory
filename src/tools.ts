@@ -2218,7 +2218,7 @@ import {
   type TrackedStatusAssessment,
 } from "./internal/reranker.js";
 import { compactToolResponseText, isToolEnabled, resolveResponseMode, resolveToolProfile, type ToolProfile } from "./surface.js";
-import { isAnalyticsExcludedCall } from "./analytics-scope.js";
+import { analyticsNamespace, isAnalyticsExcludedCall } from "./analytics-scope.js";
 import { matchPreview, queryPreviewMode } from "./match-preview.js";
 const DEFAULT_ORIENT_DETAIL: OrientDetail = "compact";
 const ORIENT_PARKED_LIFECYCLES: ReadonlySet<string> = new Set(["dormant", "maintenance", "stopped", "completed", "archived"]);
@@ -13724,6 +13724,8 @@ export function registerTools(
           logToolCallBestEffort(db, {
             sessionId,
             principalId: ctx.principalId,
+            clientId: ctx.clientId,
+            namespace: analyticsNamespace(args),
             toolName: name ?? "unknown",
             success: !isErr,
             errorType,
@@ -13749,6 +13751,8 @@ export function registerTools(
         logToolCallBestEffort(db, {
           sessionId,
           principalId: ctx.principalId,
+          clientId: ctx.clientId,
+          namespace: analyticsNamespace(args),
           toolName: name ?? "unknown",
           success: false,
           errorType: "internal_error",

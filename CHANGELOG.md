@@ -82,6 +82,10 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- Usage analytics record which authenticated client made a call and the namespace it named
+  (MUNIN-484, migration v34: two nullable columns on `tool_calls`). The client comes from
+  the server's own authentication, never from tool arguments, does not affect access and is
+  not returned by any tool.
 - An unfiltered `memory_query` no longer returns background syntheses (`source:synthesis`),
   which restate logs and can be out of date (MUNIN-485). They still appear when the query
   is narrowed by namespace, entry type or tag, and nothing is deleted.

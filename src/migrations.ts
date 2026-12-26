@@ -1474,6 +1474,16 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 34,
+    description: "Record verified client and namespace in tool_calls (MUNIN-484)",
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE tool_calls ADD COLUMN client_id TEXT;
+        ALTER TABLE tool_calls ADD COLUMN namespace TEXT;
+      `);
+    },
+  },
 ];
 
 /**
