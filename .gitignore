@@ -5,7 +5,9 @@ dist/
 *.db-shm
 .env
 .DS_Store
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
 .playwright-mcp/
 STATUS.md
 *.zip
