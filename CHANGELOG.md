@@ -82,6 +82,9 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- An unfiltered `memory_query` no longer returns background syntheses (`source:synthesis`),
+  which restate logs and can be out of date (MUNIN-485). They still appear when the query
+  is narrowed by namespace, entry type or tag, and nothing is deleted.
 - Active projects with neither a status change nor a readable new log for 60 days are shown
   in a new `dormant` dashboard group instead of `active` (MUNIN-483). `memory_attention`,
   `maintenance_needed` and `memory_health` no longer count them as stale. The stored

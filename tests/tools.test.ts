@@ -6165,6 +6165,20 @@ describe("memory_query", () => {
     expect(namespaces).not.toContain("tasks/20260327-done");
   });
 
+  it("leaves background syntheses out of broad queries but not narrowed ones (MUNIN-485)", async () => {
+    await callTool("memory_log", { namespace: "projects/synth", content: "Parser rollout was approved" });
+    writeState(db, "projects/synth", "synthesis", "Parser rollout is still pending", ["source:synthesis"], "consolidation-worker");
+
+    const keys = async (args: Record<string, unknown>) =>
+      (parseToolResponse(await callTool("memory_query", { query: "parser rollout", ...args })) as {
+        results: Array<{ key: string | null }>;
+      }).results.map((result) => result.key);
+
+    expect(await keys({})).toEqual([null]);
+    expect(await keys({ namespace: "projects/synth" })).toContain("synthesis");
+    expect(await keys({ tags: ["source:synthesis"] })).toEqual(["synthesis"]);
+  });
+
   it("boosts profile entries above secondary person records", async () => {
     await callTool("memory_write", {
       namespace: "people/owner",
