@@ -2319,3 +2319,18 @@ describe("per-principal tracked patterns — extract + commitments (#164)", () =
     ).toBe(true);
   });
 });
+
+describe("dormant projects reveal nothing about hidden logs (MUNIN-483)", () => {
+  it("ignores recent logs in a sub-namespace the principal cannot read", async () => {
+    const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+    await ownerCall("memory_write", { namespace: "projects/reports", key: "status", content: "## Phase\nReports", tags: ["active"] });
+    db.prepare("UPDATE entries SET updated_at = ? WHERE namespace = 'projects/reports'").run(old);
+    await ownerCall("memory_log", { namespace: "projects/reports/hidden", content: "Recent hidden work" });
+
+    type Orient = { dashboard_meta: { counts: Record<string, number> } };
+    const owner = parse(await ownerCall("memory_orient")) as Orient;
+    const reader = parse(await exactParentConsumerCall("memory_orient")) as Orient;
+    expect(owner.dashboard_meta.counts).toMatchObject({ active: 1, dormant: 0 });
+    expect(reader.dashboard_meta.counts).toMatchObject({ active: 0, dormant: 1 });
+  });
+});

@@ -102,6 +102,11 @@ function makeContextCallTool(
   };
 }
 
+/** ISO timestamp `days` before now, for backdating fixtures. */
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
 function parseToolResponse(response: unknown): unknown {
   const resp = response as { content: Array<{ text: string }> };
   return JSON.parse(resp.content[0].text);
@@ -7016,7 +7021,7 @@ describe("memory_orient", () => {
 
   it("active entries >14 days old get needs_attention", async () => {
     await callTool("memory_write", { namespace: "projects/stale", key: "status", content: "Old", tags: ["active"] });
-    db.prepare("UPDATE entries SET updated_at = '2020-01-01T00:00:00.000Z' WHERE namespace = 'projects/stale'").run();
+    db.prepare("UPDATE entries SET updated_at = ? WHERE namespace = 'projects/stale'").run(daysAgo(30));
 
     const raw = await callTool("memory_orient", {});
     const result = parseToolResponse(raw) as {
@@ -7479,6 +7484,74 @@ describe("memory_orient", () => {
     }
   });
 
+  describe("dormant projects (MUNIN-483)", () => {
+    type Orient = {
+      dashboard: Record<string, Array<{ namespace: string; lifecycle: string; needs_attention?: boolean }>>;
+      dashboard_meta: { counts: Record<string, number>; collapsed_groups?: string[] };
+      maintenance_needed?: Array<{ namespace: string; issue: string }>;
+    };
+    const orient = async (args: Record<string, unknown> = {}) =>
+      parseToolResponse(await callTool("memory_orient", args)) as Orient;
+    const names = (rows: Array<{ namespace: string }>) => rows.map((row) => row.namespace);
+
+    async function seedStatus(namespace: string, age: number, tags = ["active"]) {
+      await callTool("memory_write", { namespace, key: "status", content: "## Phase\nSomething", tags });
+      db.prepare("UPDATE entries SET updated_at = ? WHERE namespace = ? AND key = 'status'").run(daysAgo(age), namespace);
+    }
+    async function seedLog(namespace: string, age: number) {
+      const log = parseToolResponse(await callTool("memory_log", { namespace, content: "Something happened" })) as { id: string };
+      db.prepare("UPDATE entries SET created_at = ?, updated_at = ? WHERE id = ?").run(daysAgo(age), daysAgo(age), log.id);
+    }
+
+    it("counts them apart from live work and stops asking for an update", async () => {
+      await seedStatus("projects/live", 30);
+      await seedStatus("projects/dormant", 61);
+      await seedLog("projects/dormant", 61);
+
+      const compact = await orient();
+      expect(names(compact.dashboard.active)).toEqual(["projects/live"]);
+      expect(compact.dashboard.dormant).toEqual([]);
+      expect(compact.dashboard_meta.counts).toMatchObject({ active: 1, dormant: 1 });
+      expect(compact.dashboard_meta.collapsed_groups).toContain("dormant");
+      expect(names(compact.maintenance_needed ?? [])).toEqual(["projects/live"]);
+
+      const listed = await orient({ include_parked: true });
+      expect(listed.dashboard.dormant).toEqual([
+        expect.objectContaining({ namespace: "projects/dormant", lifecycle: "active" }),
+      ]);
+      expect(listed.dashboard.dormant[0].needs_attention).toBeUndefined();
+
+      const attention = parseToolResponse(await callTool("memory_attention", {})) as { items: Array<{ namespace: string }> };
+      expect(names(attention.items)).toEqual(["projects/live"]);
+    });
+
+    it("treats a recent log in the project or below it as activity", async () => {
+      await seedStatus("projects/logged", 90);
+      await seedLog("projects/logged", 5);
+      await seedStatus("projects/nested", 90);
+      await seedLog("projects/nested/log", 5);
+      await seedStatus("projects/nest", 90);
+
+      const result = await orient({ include_parked: true });
+      expect(names(result.dashboard.active).sort()).toEqual(["projects/logged", "projects/nested"]);
+      expect(names(result.dashboard.dormant)).toEqual(["projects/nest"]);
+    });
+
+    it("leaves blocked and expired work visible and never rewrites the stored tag", async () => {
+      await seedStatus("projects/blocked", 90, ["blocked"]);
+      await seedStatus("projects/expired", 90);
+      db.prepare("UPDATE entries SET valid_until = ? WHERE namespace = 'projects/expired'").run(daysAgo(1));
+
+      const result = await orient();
+      expect(names(result.dashboard.blocked)).toEqual(["projects/blocked"]);
+      expect(result.dashboard.dormant).toEqual([
+        expect.objectContaining({ namespace: "projects/expired", needs_attention: true }),
+      ]);
+      const stored = db.prepare("SELECT tags FROM entries WHERE namespace = 'projects/expired'").get() as { tags: string };
+      expect(stored.tags).toContain("active");
+    });
+  });
+
   describe("compact dashboard lists only live work (MUNIN-469)", () => {
     const PARKED = ["maintenance", "stopped", "completed", "archived"] as const;
     const statusText = (ns: string) =>
@@ -7853,7 +7926,7 @@ describe("synthesis freshness metadata", () => {
       tags: ["active"],
     });
     // Backdate status to be older than synthesis
-    const oldStatusTime = "2025-01-01T00:00:00.000Z";
+    const oldStatusTime = daysAgo(30);
     db.prepare("UPDATE entries SET updated_at = ? WHERE namespace = ? AND key = 'status'").run(
       oldStatusTime,
       namespace,
@@ -12156,7 +12229,7 @@ describe("memory_list pagination", () => {
 describe("maintenance suggestions (memory_orient)", () => {
   it("flags active-but-stale entries", async () => {
     await callTool("memory_write", { namespace: "projects/old", key: "status", content: "Stale", tags: ["active"] });
-    db.prepare("UPDATE entries SET updated_at = '2020-01-01T00:00:00.000Z' WHERE namespace = 'projects/old'").run();
+    db.prepare("UPDATE entries SET updated_at = ? WHERE namespace = 'projects/old'").run(daysAgo(30));
 
     const raw = await callTool("memory_orient", {});
     const result = parseToolResponse(raw) as {
@@ -12356,7 +12429,7 @@ describe("maintenance suggestions (memory_orient)", () => {
       const ns = `projects/stale-${String(i).padStart(2, "0")}`;
       await callTool("memory_write", { namespace: ns, key: "status", content: `Stale ${i}`, tags: ["active"] });
       // Backdate so they are flagged active_but_stale; older index = older entry.
-      const ts = new Date(Date.UTC(2020, 0, 1 + i)).toISOString();
+      const ts = daysAgo(45 - i);
       db.prepare("UPDATE entries SET updated_at = ? WHERE namespace = ? AND key = 'status'").run(ts, ns);
     }
 
@@ -12379,7 +12452,7 @@ describe("maintenance suggestions (memory_orient)", () => {
     for (let i = 0; i < 25; i++) {
       const ns = `projects/stale-${String(i).padStart(2, "0")}`;
       await callTool("memory_write", { namespace: ns, key: "status", content: `Stale ${i}`, tags: ["active"] });
-      const ts = new Date(Date.UTC(2020, 0, 1 + i)).toISOString();
+      const ts = daysAgo(45 - i);
       db.prepare("UPDATE entries SET updated_at = ? WHERE namespace = ? AND key = 'status'").run(ts, ns);
     }
 

@@ -2221,7 +2221,7 @@ import { compactToolResponseText, isToolEnabled, resolveResponseMode, resolveToo
 import { isAnalyticsExcludedCall } from "./analytics-scope.js";
 import { matchPreview, queryPreviewMode } from "./match-preview.js";
 const DEFAULT_ORIENT_DETAIL: OrientDetail = "compact";
-const ORIENT_PARKED_LIFECYCLES: ReadonlySet<string> = new Set(["maintenance", "stopped", "completed", "archived"]);
+const ORIENT_PARKED_LIFECYCLES: ReadonlySet<string> = new Set(["dormant", "maintenance", "stopped", "completed", "archived"]);
 const DEFAULT_ORIENT_RESPONSE_CHARACTER_BUDGET = 24_000;
 const MIN_ORIENT_RESPONSE_CHARACTER_BUDGET = 4_000;
 const MAX_ORIENT_RESPONSE_CHARACTER_BUDGET = 120_000;
@@ -2627,6 +2627,52 @@ function getVisibleTrackedStatusAssessments(
     sessionId,
     loggedEntryIds,
   );
+}
+
+/** Active work with neither a status change nor a new log for this long is dormant (MUNIN-483). */
+const DORMANT_AFTER_MS = 60 * 24 * 60 * 60 * 1000;
+
+/**
+ * Mark statuses that are tagged `active` but where nothing has happened for 60
+ * days, and drop their "update this status" nagging. Computed at read time; the
+ * stored lifecycle tag is never rewritten, so any new log or status change makes
+ * the project active again. Only logs the caller may read count, so the result
+ * reveals nothing about hidden ones.
+ */
+function markDormant(
+  db: Database.Database,
+  ctx: AccessContext,
+  assessments: TrackedStatusAssessment[],
+): Array<TrackedStatusAssessment & { dormant?: true }> {
+  const cutoff = new Date(Date.now() - DORMANT_AFTER_MS).toISOString();
+  const isCandidate = (assessment: TrackedStatusAssessment): boolean =>
+    assessment.lifecycle === "active" && assessment.row.updated_at < cutoff;
+  if (!assessments.some(isCandidate)) return assessments;
+
+  const recentLogs = db.prepare(
+    `SELECT DISTINCT namespace, classification FROM entries
+     WHERE entry_type = 'log' AND created_at >= ?`,
+  ).all(cutoff) as Array<{ namespace: string; classification: ClassificationLevel }>;
+  const maxClassification = isLibrarianEnabled() ? getContextMaxClassification(ctx) : undefined;
+  const recentlyLogged = recentLogs
+    .filter((log) =>
+      canRead(ctx, log.namespace)
+      && (maxClassification === undefined || classificationAllowed(log.classification, maxClassification)))
+    .map((log) => log.namespace);
+
+  return assessments.map((assessment) => {
+    const { namespace } = assessment.row;
+    if (
+      !isCandidate(assessment)
+      || recentlyLogged.some((logged) => logged === namespace || logged.startsWith(`${namespace}/`))
+    ) return assessment;
+    return {
+      ...assessment,
+      dormant: true,
+      needsAttention: assessment.needsAttention && assessment.attentionReason !== "active_but_stale",
+      maintenanceItems: assessment.maintenanceItems.filter((item) => item.issue !== "active_but_stale"),
+    };
+  });
 }
 
 function clampOptionalLimit(value: unknown, max: number): number | undefined {
@@ -7396,7 +7442,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "memory_update_status",
     description:
-      "Partially update a tracked status entry: each supplied section (Phase, Current Work, Blockers, Next Steps, Notes) replaces that section; also sets lifecycle and the `valid_until` review horizon. Prefer this over `memory_write` for status. Call it only when phase, work, blockers, next steps, lifecycle or review horizon actually change — not after every `memory_log`; status changes are not auto-logged. With `validate_only:true` it previews without mutating and may target any authorized namespace the caller can write; real mutations remain restricted to tracked namespaces.",
+      "Partially update a tracked status entry: each supplied section (Phase, Current Work, Blockers, Next Steps, Notes) replaces that section; also sets lifecycle and the `valid_until` review horizon. Prefer this over `memory_write` for status. Call it when one of these actually changes, e.g. after a deploy — not after every `memory_log`; status changes are not auto-logged. With `validate_only:true` it previews without mutating and may target any authorized namespace the caller can write; real mutations remain restricted to tracked namespaces.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -7414,7 +7460,7 @@ const TOOL_DEFINITIONS = [
         },
         current_work: {
           type: "string",
-          description: "Only what the user stated, not your own plans.",
+          description: "Only facts the user stated or you verified, not your plans.",
         },
         blockers: {
           type: "string",
@@ -7423,7 +7469,7 @@ const TOOL_DEFINITIONS = [
         next_steps: {
           type: "array",
           items: { type: "string" },
-          description: "Replaces the bullet list; [] clears it. Only steps the user stated, never your own suggestions.",
+          description: "Replaces the bullet list; [] clears it. Only steps the user stated or approved, never your own suggestions.",
         },
         notes: {
           type: "string",
@@ -8577,10 +8623,11 @@ export function registerTools(
               orientRedactedSources.push(...visibleTrackedStatuses.redacted);
 
               // Computed dashboard from tracked status entries
-              const trackedStatusAssessments = visibleTrackedStatuses.allowed;
+              const trackedStatusAssessments = markDormant(db, ctx, visibleTrackedStatuses.allowed);
               const dashboard: Record<string, DashboardEntry[]> = {
                 active: [],
                 blocked: [],
+                dormant: [],
                 maintenance: [],
                 stopped: [],
                 completed: [],
@@ -8702,7 +8749,7 @@ export function registerTools(
                   }
                 }
 
-                const group = dashboard[assessment.lifecycle] ?? dashboard.uncategorized;
+                const group = dashboard[assessment.dormant ? "dormant" : assessment.lifecycle] ?? dashboard.uncategorized;
                 group.push(entry);
               }
 
@@ -12481,7 +12528,7 @@ export function registerTools(
 
               const visibleTrackedStatuses = getVisibleTrackedStatusAssessments(db, ctx, "memory_attention", sessionId);
               const attentionTrackedPatterns = resolveTrackedPatterns(db, ctx);
-              const trackedStatusAssessments = visibleTrackedStatuses.allowed;
+              const trackedStatusAssessments = markDormant(db, ctx, visibleTrackedStatuses.allowed);
               const namespaces = listVisibleNamespaces(db, ctx).filter(ns => canRead(ctx, ns.namespace));
               const attentionItems: AttentionItem[] = [];
 
@@ -13549,7 +13596,7 @@ export function registerTools(
               // A parity test in tests/tools.test.ts asserts these counts match
               // memory_orient(detail:"full") on a shared fixture (all 5 kinds: M3).
               buildSection("maintenance", () => {
-                const trackedAssessments = [...getTrackedStatusAssessments(db).values()];
+                const trackedAssessments = markDormant(db, ctx, [...getTrackedStatusAssessments(db).values()]);
                 let activeButStale = 0;
                 let temporalStale = 0;
                 for (const assessment of trackedAssessments) {

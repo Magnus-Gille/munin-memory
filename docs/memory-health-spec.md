@@ -85,7 +85,7 @@ Flat (no `counts` nesting). All integers, all required when `ok: true`.
 | Field | Notes |
 |---|---|
 | `ok` | boolean |
-| `active_but_stale` | Tracked active statuses not updated in >14 days. |
+| `active_but_stale` | Tracked active statuses not updated in >14 days, except dormant ones (no log or status change for 60 days). |
 | `missing_status` | Tracked namespaces with entries but no `status` key. |
 | `temporal_stale` | Active statuses referencing a now-past forward-looking date. |
 | `consolidation_backlog` | Namespaces with drainable unincorporated logs (0 when the worker is unavailable). |

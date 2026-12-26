@@ -82,6 +82,13 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- Active projects with neither a status change nor a readable new log for 60 days are shown
+  in a new `dormant` dashboard group instead of `active` (MUNIN-483). `memory_attention`,
+  `maintenance_needed` and `memory_health` no longer count them as stale. The stored
+  lifecycle tag is unchanged.
+- `memory_update_status` now asks for facts the user stated or the agent verified, for
+  example a finished deploy, instead of only what the user stated (MUNIN-479). The agent's
+  own plans still do not belong in a status.
 - Usage analytics no longer record successful calls that only touch `tasks/*` (MUNIN-490).
   Queue polling had made analytics about 94 % of a production database. Failed calls are
   still recorded. `MUNIN_ANALYTICS_EXCLUDE_NAMESPACES` changes the list; an empty value
