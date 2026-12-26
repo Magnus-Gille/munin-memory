@@ -22,7 +22,7 @@ function excludedPatterns(): string[] {
 /** Accepts stored namespaces as well as query filters such as `tasks` or `tasks/`. */
 export function isAnalyticsExcludedNamespace(namespace: string | null | undefined): boolean {
   if (!namespace) return false;
-  const exact = namespace.replace(/\/+$/, "");
+  const exact = namespace.endsWith("/") ? namespace.slice(0, -1) : namespace;
   return excludedPatterns().some(
     (pattern) =>
       namespaceMatchesPattern(exact, pattern) || namespaceMatchesPattern(`${exact}/`, pattern),
