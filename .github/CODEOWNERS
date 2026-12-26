@@ -1,10 +1,17 @@
-# Protect CI, review, auth, security, and migration boundaries.
+# Protect CI, review, agent config, auth, security, migration, and gate thresholds.
 # Enforcement requires branch rules requiring code owner review (see GRIM-256).
 /.github/ @Magnus-Gille
+/.claude/ @Magnus-Gille
 /scripts/check.sh @Magnus-Gille
+/vitest.config.ts @Magnus-Gille
+/eslint.config.js @Magnus-Gille
+/benchmark/ci-gate/ @Magnus-Gille
 /src/access.ts @Magnus-Gille
 /src/oauth.ts @Magnus-Gille
 /src/security.ts @Magnus-Gille
 /src/migrations.ts @Magnus-Gille
+/src/db.ts @Magnus-Gille
+/src/tools.ts @Magnus-Gille
 /package.json @Magnus-Gille
+/package-lock.json @Magnus-Gille
 /tsconfig.json @Magnus-Gille

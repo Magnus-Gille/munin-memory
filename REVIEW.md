@@ -23,14 +23,16 @@
   practical; explain declined findings.
 - Cap minor style/naming nits at 3 per review; focus on correctness, security,
   authorization, and data integrity.
-- Skip lockfiles (`package-lock.json`), generated `dist/`, and benchmark data
-  fixtures unless explicitly changed.
+- Don't review lockfile (`package-lock.json`), generated `dist/`, or benchmark
+  fixture contents line by line, but always flag lockfile changes without a
+  matching `package.json` change, resolved-host or integrity changes, benchmark
+  baseline re-blessing, and coverage-floor decreases in `vitest.config.ts`.
 
 ## High-risk paths
 
-- `src/access.ts`
-- `src/oauth.ts`
-- `src/security.ts`
-- `src/migrations.ts`
-- `src/db.ts`
-- `scripts/check.sh`, `.github/`
+- `.github/`, `.claude/`
+- `scripts/check.sh`
+- `vitest.config.ts`, `eslint.config.js`, `benchmark/ci-gate/`
+- `src/access.ts`, `src/oauth.ts`, `src/security.ts`
+- `src/migrations.ts`, `src/db.ts`, `src/tools.ts`
+- `package.json`, `package-lock.json`, `tsconfig.json`

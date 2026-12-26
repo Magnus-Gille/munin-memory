@@ -19,15 +19,27 @@ echo "==> build"
 npm run build
 
 echo "==> test:coverage"
+# Enforces the V8 coverage ratchet floors in vitest.config.ts. Raise floors
+# when coverage improves; never lower them to admit a regression.
 npm run test:coverage
 
 echo "==> benchmark:ci-gate"
+# Deterministic lexical retrieval gate over a committed synthetic corpus.
+# Re-bless intentional changes with: npm run benchmark:ci-gate -- --update-baseline
 npm run benchmark:ci-gate
 
 echo "==> benchmark:ci-gate:hybrid --require-vec"
+# Hermetic FTS5 + vector KNN gate over committed frozen embeddings.
+# --require-vec makes a missing sqlite-vec a hard failure so the gate cannot
+# silently no-op. Re-bless with:
+#   npm run benchmark:ci-gate -- --hybrid --update-baseline
 npm run benchmark:ci-gate:hybrid -- --require-vec
 
 echo "==> git diff --check"
-git diff --check
+if [ -n "${CHECK_DIFF_BASE:-}" ]; then
+  git diff --check "${CHECK_DIFF_BASE}...HEAD"
+else
+  git diff --check
+fi
 
 echo "==> all checks passed"
