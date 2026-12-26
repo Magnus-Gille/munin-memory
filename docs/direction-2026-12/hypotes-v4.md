@@ -1,6 +1,6 @@
 # Hypotes: så bör Munin utvecklas
 
-Version 4, 2026-12-26. Opus skrev version 1, Fable skrev om den till version 2, och Opus justerade den till version 3. Version 4 bygger på Astras granskning, kontrollerad mot kod och produktion. Inget är beslutat.
+Version 4, 2026-12-26. Opus skrev version 1, Fable skrev om den till version 2, och Opus justerade den till version 3. Version 4 bygger på Astras granskning, kontrollerad mot kod och produktion, och är uppdaterad med resultaten av steg 0. Inget är beslutat.
 
 ## Hypotesen i korthet
 
@@ -10,7 +10,17 @@ Version 4, 2026-12-26. Opus skrev version 1, Fable skrev om den till version 2, 
 2. **Nyare loggar följer med.** När en agent läser statusen skickar servern med korta utdrag ur loggar som skrivits efter den.
 3. **Vilande syns som vilande.** Projekt utan ny logg eller statusändring på 60 dagar räknas inte som aktiva.
 
-Före allt detta ska databasens tillväxt förklaras. Munin förblir ett enda minne för alla Magnus agenter, och han läser det aldrig själv.
+Steg 0 är gjort och ändrar ordningen: automatisk fångst går före testet av loggutdragen, om Magnus säger ja. Munin förblir ett enda minne för alla Magnus agenter, och han läser det aldrig själv.
+
+## Resultat av steg 0
+
+Mätt på kvällen den 26 december. Där siffrorna skiljer sig från resten av dokumentet gäller de här.
+
+- **24 av 45 kontrollerade beslut saknas i Munin.** Gränsen för att bygga automatisk fångst före steg 2 var 15 av 50, så den är passerad. Flera av de saknade är stående regler om hur arbete ska granskas och mergas. Underlaget är litet, och en del som räknats som saknat kan stå längre ner i en loggpost.
+- **Databasen växer av användningsstatistik, inte av minne.** Ungefär 94 % av 4,6 GB är statistik, nästan allt från Hugins frågor efter nya uppgifter, runt 21 000 per dygn. Själva minnet är cirka 90 MB. Disken är 43 % full.
+- **24 av 37 levande projekt har loggar som är nyare än statusen.** Ytterligare 56 projekt är märkta som aktiva men har varit orörda i 60 dagar.
+- **Statusarna uppdateras hälften så ofta sedan 14 november,** 0,30 gånger per logg mot 0,54 före. Det stöder Astras förklaring om verktygstexten. Det bevisar den inte, eftersom flera andra ändringar infördes samtidigt.
+- **Molntrådar når Munin utan Macen.** Om krokar i en plugin körs där är inte provat.
 
 ## Vad vi vet i dag
 
@@ -19,11 +29,11 @@ Siffrorna är avlästa i produktion den 26 december om inget annat anges.
 | Mätt | Tolkning |
 |---|---|
 | Av åtta kontrollerade projekt med loggar i december har tre en status från samma dag som senaste loggen. Fem ligger efter. | Problemet finns, men inte överallt. |
-| De tre som är i fas har statusar på 1,1 till 1,8 KB. De tre längsta, 6,3 till 8,7 KB, är alla från november. | Långa statusar verkar överges. Åtta projekt är för få för att bevisa det. |
+| De tre som är i fas har statusar på 1,1 till 1,8 KB. De tre längsta, 6,3 till 8,7 KB, är alla från november. | Mätningen i steg 0 visar ett svagare samband: 7 av 8 statusar över 4 KB ligger efter, men också 9 av 12 mellan 1 och 2 KB. |
 | 21 av de 50 senaste projektloggarna saknar taggarna för beslut, milstolpe, hinder och rättelse. | Servern måste visa alla loggar i projektet, inte bara vissa taggar. |
 | 45 av samma 50 loggar är skrivna med inloggningen `gemini`. | Flera leverantörers agenter skriver i samma minne. Hur ofta de läser varandras poster är inte mätt. |
 | 85 av 93 aktiva statusar är äldre än 14 dagar. | Många är vilande projekt. Ålder ensam är fel mått. |
-| Databasen är 3,4 GB och växte cirka 57 MB per dag i början av december ([MUNIN-454](https://tickets.gille.ai/gille/browse/MUNIN-454/)). Packade säkerhetskopior är cirka 3 GB. | Det är riktiga rader, inte tomrum i filen. Vilken tabell som växer är okänt. |
+| Databasen är 4,9 GB. | Nästan allt är statistik om maskintrafik ([MUNIN-475](https://tickets.gille.ai/gille/browse/MUNIN-475/)). |
 
 **Den största luckan är skadan.** Vi har inget belagt fall där en gammal status lett till fel arbete.
 
@@ -56,7 +66,7 @@ Siffrorna är avlästa i produktion den 26 december om inget annat anges.
 
 **Steg 0. Säkra driften och mät**
 
-- Ta reda på vilken tabell som växer och lös säkerhetskopieringen. Minneskortet var till 88 % fullt enligt MUNIN-454, så inget nytt byggs före detta.
+- Ta reda på vilken tabell som växer. Klart, se resultatet ovan.
 - Räkna aktiva projekt med loggar efter statusen, och statusuppdateringar per projektlogg före och efter 14 november.
 - Kontrollera 50 av Magnus beslut: 25 från chatt och moln, 25 från lokala sessioner. Hur många saknas i Munin?
 - Kontrollera att en molntråd når Munin när Macen är avstängd, och om krokar i en plugin körs där.
@@ -96,8 +106,7 @@ Siffrorna är avlästa i produktion den 26 december om inget annat anges.
 
 ## Där version 4 inte följer Astra
 
-- **Verktygstexten är inte huvudorsaken.** Astra menar att den sedan 14 november hindrar agenter från att uppdatera status. Men tre projekt uppdaterades den 26 december med samma text, och en av de två statusar Astra pekar på slutade uppdateras över åtta timmar innan den texten skrevs. Texten bör ändå rättas.
-- **Orsaken till tillväxten är inte klarlagd.** Astra misstänker bland annat loggen över dolda poster. En sessionsstart skriver 49 rader där, vilket ensamt inte räcker till 57 MB per dag om inte antalet anrop är mycket stort.
+- **Loggen över dolda poster driver inte tillväxten.** Astra misstänkte den, men den är bara 2 MB.
 - **Maskinrapporterna stoppas inte direkt.** Först kontrolleras om någon agent eller tjänst läser dem.
 
 ## Öppna frågor
