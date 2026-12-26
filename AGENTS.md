@@ -18,15 +18,6 @@ Munin Memory is a self-hosted MCP server for persistent memory across AI clients
 - Bearer-token and OAuth 2.1 authentication, with server-enforced multi-principal namespace access.
 - macOS development and Linux ARM64 deployment, with `zero-appliance`, `zero-plus`, and `full-node` profiles.
 
-Primary code:
-
-- `src/index.ts`: process startup, transports, HTTP middleware, cleanup.
-- `src/tools.ts`: MCP schemas and handlers; `TOOL_DEFINITIONS` is the registered tool source of truth.
-- `src/db.ts` and `src/migrations.ts`: persistence, FTS/vector operations, append-only migrations.
-- `src/access.ts`, `src/oauth.ts`, `src/security.ts`: authorization, identity/authentication, and content validation.
-- `src/embeddings.ts`, `src/consolidation.ts`, `src/profiles.ts`: optional workers and appliance defaults.
-- `src/admin-cli.ts`: principal and OAuth-client administration.
-
 ## Sources of truth
 
 Prefer these over expanding this file:
@@ -131,18 +122,14 @@ npm ci
 npm run build
 ```
 
-Required local gates for substantive changes:
+Required local gate for substantive changes (also invoked by CI):
 
 ```bash
-npm run lint
-npm run typecheck
-npm run typecheck:tools
-npm test
-npm run test:coverage
-npm run benchmark:ci-gate
+bash scripts/check.sh
 ```
 
-- CI runs lint, both typechecks, build, coverage-ratcheted tests, and benchmark regression checks across supported Node versions. CodeQL and Dependabot run separately.
+- `scripts/check.sh` runs `lint`, `typecheck`, `typecheck:tools`, `build`, `test:coverage`, `benchmark:ci-gate`, `benchmark:ci-gate:hybrid -- --require-vec`, and `git diff --check`. CI runs `quickstart:smoke` separately because the full-install smoke takes >2 minutes.
+- CodeQL and Dependabot run separately. See `REVIEW.md` for worst-case review rules and high-risk paths.
 - Coverage floors in `vitest.config.ts` are ratchets: raise them when coverage improves; never lower them to admit a regression.
 - Default to red/green TDD for behavioral changes. Confirm the failure before implementation, then run the focused test and the relevant full gates.
 - ESLint is a bug-focused, type-aware safety net, not a formatting system. Do not add broad style churn or Prettier without a separate decision.

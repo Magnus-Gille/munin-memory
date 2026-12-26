@@ -73,28 +73,11 @@ jobs:
           # onnxruntime-node (via @huggingface/transformers) otherwise downloads
           # unused CUDA binaries from nuget.org on linux/x64 (#414).
           ONNXRUNTIME_NODE_INSTALL: skip
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run typecheck:tools
-      - run: npm run build
+      # Single gate script shared between local dev and CI (lint, both
+      # typechecks, build, coverage-ratcheted tests, lexical + hybrid gates,
+      # and git diff --check). Runs before quickstart:smoke so lint/typecheck/
+      # unit gates fail fast and dist/ is already built.
+      - run: bash scripts/check.sh
       # Exercises the actual canonical shell entry point in an isolated
       # data/config root and enforces the five-minute first-success budget.
       - run: npm run quickstart:smoke
-      # Runs the full suite with V8 coverage and enforces the ratchet floors
-      # in vitest.config.ts (statements/branches/functions/lines). Raise the
-      # floors when coverage rises; never lower them to admit a regression.
-      - run: npm run test:coverage
-      # Retrieval regression gate: deterministic raw/lexical benchmark over a
-      # committed synthetic corpus, compared to benchmark/ci-gate/baseline.json.
-      # Fails the build if recall/ranking regresses. Re-bless an intentional
-      # change with: npm run benchmark:ci-gate -- --update-baseline
-      - run: npm run benchmark:ci-gate
-      # Hybrid retrieval gate: same corpus, but FTS5 + vector KNN fused by RRF
-      # over COMMITTED frozen embedding vectors (no model download — hermetic
-      # and deterministic). Guards the raw vector+RRF layer under memory_query's
-      # default hybrid mode, which the lexical gate cannot reach. --require-vec
-      # makes a missing sqlite-vec a hard failure HERE (it's an environment
-      # regression on ubuntu-latest, not a soft skip), so the gate can't silently
-      # no-op. Re-bless after a vector/query change with:
-      #   npm run benchmark:ci-gate -- --hybrid --update-baseline
-      - run: npm run benchmark:ci-gate:hybrid -- --require-vec
