@@ -1031,14 +1031,17 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
       enableJsonResponse: true,
     });
     const authInfo = req.auth as ExtendedAuthInfo | undefined;
-    const accessContext = resolveAccessContext(
-      database,
-      authInfo?.clientId ?? "",
-      authInfo?.token,
-      authInfo?.principalId,
-      authInfo?.authMethod ?? "oauth",
-      authInfo?.transportTypeHint,
-    );
+    const accessContext = {
+      ...resolveAccessContext(
+        database,
+        authInfo?.clientId ?? "",
+        authInfo?.token,
+        authInfo?.principalId,
+        authInfo?.authMethod ?? "oauth",
+        authInfo?.transportTypeHint,
+      ),
+      clientId: authInfo?.clientId,
+    };
     // Analytics correlation may use the caller's transport header (or the
     // legacy time-bucket fallback), but review authorization must use only a
     // server-issued, authenticated run handle. Keep these identities

@@ -58,6 +58,9 @@ namespace individually.
 
 Status entries use lifecycle tags (`active`, `blocked`, `completed`, `stopped`,
 `maintenance`, `archived`) so the dashboard can group and filter automatically.
+An `active` status with neither a status change nor a new log for 60 days is shown in a
+separate `dormant` group and is no longer listed as stale. This is computed when read; the
+stored tag is not changed, and a new log or status change makes the project active again.
 `memory_update_status` can also set or clear `valid_until` to declare when a tracked
 status should next be reviewed. Expired statuses remain directly readable, are surfaced
 by `memory_attention` when `include_expiring` is enabled, and are hidden from broad search
@@ -151,6 +154,20 @@ rows are revised to the surviving future clause when that obligation is still
 present in the source.
 
 ---
+
+### Short statuses for code projects
+
+A code project already has its history in git and its work items in a tracker. Its status
+should therefore only hold what those two cannot show, in under about 1 KB:
+
+- **Phase:** one line, with the deployed version if there is one.
+- **Current Work:** pointers to the repository and to the tracker, not a copy of them.
+- **Blockers:** only obstacles that are not visible in the repository or the tracker.
+- **Next Steps:** only steps the user stated or approved.
+
+Decisions and their reasons go in `memory_log`. When you shorten an old status, first check
+that its decisions exist as logs, then write with `supersedes` and `expected_updated_at` so
+that the old text stays readable through `memory_read` with `as_of`.
 
 ## Broad handshake vs. targeted resume
 

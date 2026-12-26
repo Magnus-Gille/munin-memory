@@ -1395,18 +1395,19 @@ describe("rerankQueryResults relevance-anchored ordering (#335, #248)", () => {
 });
 
 describe("default suppression helper and rerank window", () => {
-  const entryIn = (namespace: string) => ({ namespace }) as Entry;
+  const entryIn = (namespace: string, tags = "[]") => ({ namespace, tags }) as Entry;
 
   it("exposes a 50-candidate rerank window", () => {
     expect(QUERY_RERANK_WINDOW).toBe(50);
   });
 
-  it("suppresses demo and completed-task namespaces only", () => {
+  it("suppresses demo and completed-task namespaces and background syntheses only", () => {
     const completed = new Set(["projects/done"]);
     expect(isSuppressedByDefaultQueryRules(entryIn("demo"), completed)).toBe(true);
     expect(isSuppressedByDefaultQueryRules(entryIn("demo/x"), completed)).toBe(true);
     expect(isSuppressedByDefaultQueryRules(entryIn("projects/done"), completed)).toBe(true);
     expect(isSuppressedByDefaultQueryRules(entryIn("demonstration"), completed)).toBe(false);
     expect(isSuppressedByDefaultQueryRules(entryIn("projects/live"), completed)).toBe(false);
+    expect(isSuppressedByDefaultQueryRules(entryIn("projects/live", '["active","source:synthesis"]'), completed)).toBe(true);
   });
 });

@@ -142,9 +142,11 @@ describe("MCP tool surface token budget", () => {
     // memory_list rejects only non-default paging with a namespace.
     expect(byName.get("memory_list")?.description).toContain("non-default paging is rejected");
 
-    // Status sections record what the user stated, not the model's own plans (MUNIN-434).
+    // Status sections record stated or verified facts, not the model's own plans
+    // (MUNIN-434, widened to verified facts in MUNIN-479).
     expect(property("memory_update_status", "next_steps")).toContain("Only steps the user stated");
-    expect(property("memory_update_status", "current_work")).toContain("Only what the user stated");
+    expect(property("memory_update_status", "current_work")).toContain("the user stated or you verified");
+    expect(property("memory_update_status", "current_work")).toContain("not your plans");
 
     // Expired statuses surface in attention only when include_expiring is enabled.
     expect(property("memory_update_status", "valid_until")).toContain("include_expiring");

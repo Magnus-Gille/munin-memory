@@ -10,6 +10,10 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- `MUNIN_STATUS_LOG_TAIL=true` (experimental, off by default; MUNIN-466) shows which logs
+  were written after a tracked status when that status is read: a count, and on
+  `memory_read` up to five short previews. Only logs the caller may read are counted.
+
 - `munin-admin oauth-clients rewrap-secrets [--dry-run]` re-encrypts stored
   confidential OAuth client secrets from an old wrap key to a new one in a single
   atomic (immediate transaction), idempotent, audit-logged operation (MUNIN-438). Keys come from
@@ -82,6 +86,24 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- Usage analytics record which authenticated client made a call and the namespace it named
+  (MUNIN-484, migration v34: two nullable columns on `tool_calls`). The client comes from
+  the server's own authentication, never from tool arguments, does not affect access and is
+  not returned by any tool.
+- An unfiltered `memory_query` no longer returns background syntheses (`source:synthesis`),
+  which restate logs and can be out of date (MUNIN-485). They still appear when the query
+  is narrowed by namespace, entry type or tag, and nothing is deleted.
+- Active projects with neither a status change nor a readable new log for 60 days are shown
+  in a new `dormant` dashboard group instead of `active` (MUNIN-483). `memory_attention`,
+  `maintenance_needed` and `memory_health` no longer count them as stale. The stored
+  lifecycle tag is unchanged.
+- `memory_update_status` now asks for facts the user stated or the agent verified, for
+  example a finished deploy, instead of only what the user stated (MUNIN-479). The agent's
+  own plans still do not belong in a status.
+- Usage analytics no longer record successful calls that only touch `tasks/*` (MUNIN-490).
+  Queue polling had made analytics about 94 % of a production database. Failed calls are
+  still recorded. `MUNIN_ANALYTICS_EXCLUDE_NAMESPACES` changes the list; an empty value
+  records everything. Existing rows age out with `MUNIN_ANALYTICS_RETENTION_DAYS`.
 - Compact `memory_orient` (the default handshake) now lists only live work.
   Maintenance, stopped, completed and archived groups return only rows with
   `needs_attention`; `dashboard_meta.counts` stay complete and

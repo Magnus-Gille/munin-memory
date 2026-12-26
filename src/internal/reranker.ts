@@ -127,7 +127,9 @@ export const QUERY_RERANK_WINDOW = 50;
 
 /**
  * Whether the default suppression drops an entry from the results: `demo`
- * namespaces and completed-task namespaces, when default suppression applies.
+ * namespaces, completed-task namespaces, and background syntheses, when default
+ * suppression applies. A synthesis restates its logs and can outlive them, so it
+ * only appears when the caller narrows the search (MUNIN-485).
  * Shared by `rerankQueryResults` and the handler's post-window tail so the
  * rule exists once.
  */
@@ -136,6 +138,7 @@ export function isSuppressedByDefaultQueryRules(
   completedTasks: Set<string>,
 ): boolean {
   if (entry.namespace === "demo" || entry.namespace.startsWith("demo/")) return true;
+  if (parseTags(entry.tags).includes("source:synthesis")) return true;
   return completedTasks.has(entry.namespace);
 }
 

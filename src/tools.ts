@@ -2218,9 +2218,10 @@ import {
   type TrackedStatusAssessment,
 } from "./internal/reranker.js";
 import { compactToolResponseText, isToolEnabled, resolveResponseMode, resolveToolProfile, type ToolProfile } from "./surface.js";
+import { analyticsNamespace, isAnalyticsExcludedCall } from "./analytics-scope.js";
 import { matchPreview, queryPreviewMode } from "./match-preview.js";
 const DEFAULT_ORIENT_DETAIL: OrientDetail = "compact";
-const ORIENT_PARKED_LIFECYCLES: ReadonlySet<string> = new Set(["maintenance", "stopped", "completed", "archived"]);
+const ORIENT_PARKED_LIFECYCLES: ReadonlySet<string> = new Set(["dormant", "maintenance", "stopped", "completed", "archived"]);
 const DEFAULT_ORIENT_RESPONSE_CHARACTER_BUDGET = 24_000;
 const MIN_ORIENT_RESPONSE_CHARACTER_BUDGET = 4_000;
 const MAX_ORIENT_RESPONSE_CHARACTER_BUDGET = 120_000;
@@ -2626,6 +2627,105 @@ function getVisibleTrackedStatusAssessments(
     sessionId,
     loggedEntryIds,
   );
+}
+
+/** Active work with neither a status change nor a new log for this long is dormant (MUNIN-483). */
+const DORMANT_AFTER_MS = 60 * 24 * 60 * 60 * 1000;
+
+/**
+ * Mark statuses that are tagged `active` but where nothing has happened for 60
+ * days, and drop their "update this status" nagging. Computed at read time; the
+ * stored lifecycle tag is never rewritten, so any new log or status change makes
+ * the project active again. Only logs the caller may read count, so the result
+ * reveals nothing about hidden ones.
+ */
+function markDormant(
+  db: Database.Database,
+  ctx: AccessContext,
+  assessments: TrackedStatusAssessment[],
+): Array<TrackedStatusAssessment & { dormant?: true }> {
+  const cutoff = new Date(Date.now() - DORMANT_AFTER_MS).toISOString();
+  const isCandidate = (assessment: TrackedStatusAssessment): boolean =>
+    assessment.lifecycle === "active" && assessment.row.updated_at < cutoff;
+  if (!assessments.some(isCandidate)) return assessments;
+
+  const recentLogs = db.prepare(
+    `SELECT DISTINCT namespace, classification FROM entries
+     WHERE entry_type = 'log' AND created_at >= ?`,
+  ).all(cutoff) as Array<{ namespace: string; classification: ClassificationLevel }>;
+  const maxClassification = isLibrarianEnabled() ? getContextMaxClassification(ctx) : undefined;
+  const recentlyLogged = recentLogs
+    .filter((log) =>
+      canRead(ctx, log.namespace)
+      && (maxClassification === undefined || classificationAllowed(log.classification, maxClassification)))
+    .map((log) => log.namespace);
+
+  return assessments.map((assessment) => {
+    const { namespace } = assessment.row;
+    if (
+      !isCandidate(assessment)
+      || recentlyLogged.some((logged) => logged === namespace || logged.startsWith(`${namespace}/`))
+    ) return assessment;
+    return {
+      ...assessment,
+      dormant: true,
+      needsAttention: assessment.needsAttention && assessment.attentionReason !== "active_but_stale",
+      maintenanceItems: assessment.maintenanceItems.filter((item) => item.issue !== "active_but_stale"),
+    };
+  });
+}
+
+const STATUS_LOG_TAIL_PREVIEWS = 5;
+const STATUS_LOG_TAIL_PREVIEW_CHARS = 200;
+
+/** Opt-in until the resumption test in MUNIN-481 decides whether it helps. */
+function isStatusLogTailEnabled(): boolean {
+  return process.env.MUNIN_STATUS_LOG_TAIL === "true";
+}
+
+/**
+ * Logs written in a tracked project, or below it, after its status was last
+ * updated (MUNIN-466). Access and classification are applied before counting, so
+ * neither the count nor the previews reveal hidden logs, and hidden logs leave no
+ * redaction rows behind.
+ */
+function getLogsSinceStatus(
+  db: Database.Database,
+  ctx: AccessContext,
+  status: ReturnType<typeof parseEntry>,
+): ReturnType<typeof parseEntry>[] {
+  if (status.key !== "status" || !isTrackedNamespace(status.namespace, resolveTrackedPatterns(db, ctx))) return [];
+  const prefix = `${status.namespace}/`;
+  const rows = db.prepare(
+    `SELECT * FROM entries
+     WHERE entry_type = 'log' AND is_current = 1 AND created_at > ?
+       AND (namespace = ? OR substr(namespace, 1, ?) = ?)
+     ORDER BY created_at DESC, rowid DESC`,
+  ).all(status.updated_at, status.namespace, prefix.length, prefix) as Entry[];
+  const maxClassification = isLibrarianEnabled() ? getContextMaxClassification(ctx) : undefined;
+  return rows
+    .filter((row) =>
+      canRead(ctx, row.namespace)
+      && (maxClassification === undefined || classificationAllowed(row.classification, maxClassification)))
+    .map(parseEntry)
+    .filter((log) => !log.tags.includes("code-health:evidence-v1"));
+}
+
+/** Newest logs a status does not account for, as unconfirmed events next to it. */
+function buildStatusLogTail(logs: ReturnType<typeof parseEntry>[]): Record<string, unknown> {
+  return {
+    note: "Logged after this status was updated, newest first. Unconfirmed events: check them before relying on the status.",
+    newest: logs.slice(0, STATUS_LOG_TAIL_PREVIEWS).map((log) => {
+      const preview = safenEntryPreview(log.content, log.tags, STATUS_LOG_TAIL_PREVIEW_CHARS);
+      return {
+        id: log.id,
+        namespace: log.namespace,
+        created_at: log.created_at,
+        content_preview: preview.text,
+        ...(preview.untrusted ? { untrusted_content: true } : {}),
+      };
+    }),
+  };
 }
 
 function clampOptionalLimit(value: unknown, max: number): number | undefined {
@@ -4680,6 +4780,7 @@ function shouldSkipSuccessfulToolCallTelemetry(
   args: unknown,
   isErr: boolean,
 ): boolean {
+  if (!isErr && isAnalyticsExcludedCall(args)) return true;
   if (name !== "memory_review") return false;
   const action = typeof args === "object" && args !== null
     ? (args as Record<string, unknown>).action
@@ -7394,7 +7495,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "memory_update_status",
     description:
-      "Partially update a tracked status entry: each supplied section (Phase, Current Work, Blockers, Next Steps, Notes) replaces that section; also sets lifecycle and the `valid_until` review horizon. Prefer this over `memory_write` for status. Call it only when phase, work, blockers, next steps, lifecycle or review horizon actually change — not after every `memory_log`; status changes are not auto-logged. With `validate_only:true` it previews without mutating and may target any authorized namespace the caller can write; real mutations remain restricted to tracked namespaces.",
+      "Partially update a tracked status entry: each supplied section (Phase, Current Work, Blockers, Next Steps, Notes) replaces that section; also sets lifecycle and the `valid_until` review horizon. Prefer this over `memory_write` for status. Call it when one of these actually changes, e.g. after a deploy — not after every `memory_log`; status changes are not auto-logged. With `validate_only:true` it previews without mutating and may target any authorized namespace the caller can write; real mutations remain restricted to tracked namespaces.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -7412,7 +7513,7 @@ const TOOL_DEFINITIONS = [
         },
         current_work: {
           type: "string",
-          description: "Only what the user stated, not your own plans.",
+          description: "Only facts the user stated or you verified, not your plans.",
         },
         blockers: {
           type: "string",
@@ -7421,7 +7522,7 @@ const TOOL_DEFINITIONS = [
         next_steps: {
           type: "array",
           items: { type: "string" },
-          description: "Replaces the bullet list; [] clears it. Only steps the user stated, never your own suggestions.",
+          description: "Replaces the bullet list; [] clears it. Only steps the user stated or approved, never your own suggestions.",
         },
         notes: {
           type: "string",
@@ -8575,10 +8676,11 @@ export function registerTools(
               orientRedactedSources.push(...visibleTrackedStatuses.redacted);
 
               // Computed dashboard from tracked status entries
-              const trackedStatusAssessments = visibleTrackedStatuses.allowed;
+              const trackedStatusAssessments = markDormant(db, ctx, visibleTrackedStatuses.allowed);
               const dashboard: Record<string, DashboardEntry[]> = {
                 active: [],
                 blocked: [],
+                dormant: [],
                 maintenance: [],
                 stopped: [],
                 completed: [],
@@ -8700,7 +8802,7 @@ export function registerTools(
                   }
                 }
 
-                const group = dashboard[assessment.lifecycle] ?? dashboard.uncategorized;
+                const group = dashboard[assessment.dormant ? "dormant" : assessment.lifecycle] ?? dashboard.uncategorized;
                 group.push(entry);
               }
 
@@ -11542,6 +11644,13 @@ export function registerTools(
                 if (isStale(parsed.updated_at)) {
                   response.stale = true;
                 }
+                if (isStatusLogTailEnabled() && normalizedAsOf === undefined) {
+                  const newerLogs = getLogsSinceStatus(db, ctx, parsed);
+                  if (newerLogs.length > 0) {
+                    response.logs_since_status = newerLogs.length;
+                    response.log_tail = buildStatusLogTail(newerLogs);
+                  }
+                }
                 // Attach freshness metadata when reading a synthesis entry
                 if (key === "synthesis") {
                   const synthesisMeta = getConsolidationMetadata(db, namespace);
@@ -11632,6 +11741,10 @@ export function registerTools(
                   }
                   if (isStale(parsed.updated_at)) {
                     result.stale = true;
+                  }
+                  if (isStatusLogTailEnabled()) {
+                    const newerLogs = getLogsSinceStatus(db, ctx, parsed).length;
+                    if (newerLogs > 0) result.logs_since_status = newerLogs;
                   }
                   // Analytics: log opened_result outcome (mirrors memory_read behaviour)
                   if (sessionId) {
@@ -11817,6 +11930,7 @@ export function registerTools(
                   logRetrievalEvent(db, {
                     sessionId,
                     toolName: "memory_query",
+                    scopeNamespace: storedShape.namespace,
                     queryText: storedShape.query
                       ?? `[filter-only] ns=${storedShape.namespace ?? "*"} tags=${storedShape.tags.join(",") || "*"} since=${storedShape.since ?? "*"} until=${storedShape.until ?? "*"}`,
                     requestedMode: responseMeta.search_mode === "filter" ? "lexical" : responseMeta.search_mode,
@@ -12478,7 +12592,7 @@ export function registerTools(
 
               const visibleTrackedStatuses = getVisibleTrackedStatusAssessments(db, ctx, "memory_attention", sessionId);
               const attentionTrackedPatterns = resolveTrackedPatterns(db, ctx);
-              const trackedStatusAssessments = visibleTrackedStatuses.allowed;
+              const trackedStatusAssessments = markDormant(db, ctx, visibleTrackedStatuses.allowed);
               const namespaces = listVisibleNamespaces(db, ctx).filter(ns => canRead(ctx, ns.namespace));
               const attentionItems: AttentionItem[] = [];
 
@@ -13546,7 +13660,7 @@ export function registerTools(
               // A parity test in tests/tools.test.ts asserts these counts match
               // memory_orient(detail:"full") on a shared fixture (all 5 kinds: M3).
               buildSection("maintenance", () => {
-                const trackedAssessments = [...getTrackedStatusAssessments(db).values()];
+                const trackedAssessments = markDormant(db, ctx, [...getTrackedStatusAssessments(db).values()]);
                 let activeButStale = 0;
                 let temporalStale = 0;
                 for (const assessment of trackedAssessments) {
@@ -13674,6 +13788,8 @@ export function registerTools(
           logToolCallBestEffort(db, {
             sessionId,
             principalId: ctx.principalId,
+            clientId: ctx.clientId,
+            namespace: analyticsNamespace(args),
             toolName: name ?? "unknown",
             success: !isErr,
             errorType,
@@ -13699,6 +13815,8 @@ export function registerTools(
         logToolCallBestEffort(db, {
           sessionId,
           principalId: ctx.principalId,
+          clientId: ctx.clientId,
+          namespace: analyticsNamespace(args),
           toolName: name ?? "unknown",
           success: false,
           errorType: "internal_error",
