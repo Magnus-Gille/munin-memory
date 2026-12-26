@@ -10,6 +10,10 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- `munin-capture` (draft, off by default; MUNIN-487): a Claude Code hook that stores the
+  owner's own typed messages as `client-confidential` logs in `captures/<repository>`.
+  Nothing installs it. See `docs/capture.md`.
+
 - `MUNIN_STATUS_LOG_TAIL=true` (experimental, off by default; MUNIN-466) shows which logs
   were written after a tracked status when that status is read: a count, and on
   `memory_read` up to five short previews. Only logs the caller may read are counted.
