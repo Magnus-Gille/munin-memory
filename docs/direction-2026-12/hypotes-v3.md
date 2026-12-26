@@ -1,5 +1,7 @@
 # Hypotes: så bör Munin utvecklas
 
+> Ersatt av [version 4](hypotes-v4.md), som bygger på Astras granskning.
+
 Version 3, 2026-12-26. Version 1 skrevs av Opus, Fable granskade och skrev om den, och Opus kontrollerade och justerade resultatet. Inget är beslutat.
 
 ## Hypotesen i korthet
