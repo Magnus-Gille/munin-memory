@@ -40,6 +40,7 @@ docs/*
 !docs/code-health-agent-v1.schema.json
 !docs/untrusted-content-boundary.md
 !docs/adr/
+!docs/direction-2026-12/
 !docs/examples/
 !docs/examples/memory-health.json
 !docs/archive/
