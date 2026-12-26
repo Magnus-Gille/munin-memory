@@ -1,0 +1,10 @@
+# Protect CI, review, auth, security, and migration boundaries.
+# Enforcement requires branch rules requiring code owner review (see GRIM-256).
+/.github/ @Magnus-Gille
+/scripts/check.sh @Magnus-Gille
+/src/access.ts @Magnus-Gille
+/src/oauth.ts @Magnus-Gille
+/src/security.ts @Magnus-Gille
+/src/migrations.ts @Magnus-Gille
+/package.json @Magnus-Gille
+/tsconfig.json @Magnus-Gille
