@@ -2218,6 +2218,7 @@ import {
   type TrackedStatusAssessment,
 } from "./internal/reranker.js";
 import { compactToolResponseText, isToolEnabled, resolveResponseMode, resolveToolProfile, type ToolProfile } from "./surface.js";
+import { isAnalyticsExcludedCall } from "./analytics-scope.js";
 import { matchPreview, queryPreviewMode } from "./match-preview.js";
 const DEFAULT_ORIENT_DETAIL: OrientDetail = "compact";
 const ORIENT_PARKED_LIFECYCLES: ReadonlySet<string> = new Set(["maintenance", "stopped", "completed", "archived"]);
@@ -4680,6 +4681,7 @@ function shouldSkipSuccessfulToolCallTelemetry(
   args: unknown,
   isErr: boolean,
 ): boolean {
+  if (!isErr && isAnalyticsExcludedCall(args)) return true;
   if (name !== "memory_review") return false;
   const action = typeof args === "object" && args !== null
     ? (args as Record<string, unknown>).action
@@ -11817,6 +11819,7 @@ export function registerTools(
                   logRetrievalEvent(db, {
                     sessionId,
                     toolName: "memory_query",
+                    scopeNamespace: storedShape.namespace,
                     queryText: storedShape.query
                       ?? `[filter-only] ns=${storedShape.namespace ?? "*"} tags=${storedShape.tags.join(",") || "*"} since=${storedShape.since ?? "*"} until=${storedShape.until ?? "*"}`,
                     requestedMode: responseMeta.search_mode === "filter" ? "lexical" : responseMeta.search_mode,

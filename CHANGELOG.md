@@ -82,6 +82,10 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- Usage analytics no longer record successful calls that only touch `tasks/*` (MUNIN-490).
+  Queue polling had made analytics about 94 % of a production database. Failed calls are
+  still recorded. `MUNIN_ANALYTICS_EXCLUDE_NAMESPACES` changes the list; an empty value
+  records everything. Existing rows age out with `MUNIN_ANALYTICS_RETENTION_DAYS`.
 - Compact `memory_orient` (the default handshake) now lists only live work.
   Maintenance, stopped, completed and archived groups return only rows with
   `needs_attention`; `dashboard_meta.counts` stay complete and

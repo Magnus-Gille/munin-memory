@@ -32,6 +32,7 @@ import {
 } from "./internal/namespace-filter.js";
 import { hasQueryProbeLimit, withQueryProbeLimit } from "./internal/query-probe.js";
 import { CANONICAL_TRACKED_NEXT_STEP_FINGERPRINT_PREFIX } from "./commitment-status.js";
+import { isAnalyticsExcludedNamespace } from "./analytics-scope.js";
 import { runMigrations } from "./migrations.js";
 import { resolveKnob } from "./profiles.js";
 import { redactSecrets, scanForSecrets, validateWriteNamespace } from "./security.js";
@@ -3522,6 +3523,8 @@ export interface RetrievalEventInput {
   sessionId: string;
   toolName: "memory_query" | "memory_orient" | "memory_attention";
   queryText?: string;
+  /** Namespace filter of the call; excluded namespaces are not recorded. */
+  scopeNamespace?: string | null;
   requestedMode?: string;
   actualMode?: string;
   resultIds: string[];
@@ -3579,6 +3582,7 @@ export function logRetrievalEvent(
   db: Database.Database,
   input: RetrievalEventInput,
 ): string | null {
+  if (isAnalyticsExcludedNamespace(input.scopeNamespace)) return null;
   try {
     const now = nowUTC();
     const eventId = randomUUID();
@@ -3678,6 +3682,7 @@ export function logRetrievalOutcome(
   sessionId: string,
   input: RetrievalOutcomeInput,
 ): void {
+  if (isAnalyticsExcludedNamespace(input.namespace)) return;
   try {
     const now = nowUTC();
     const nowMs = new Date(now).getTime();
