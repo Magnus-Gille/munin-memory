@@ -1,6 +1,15 @@
 # Munin Memory Roadmap
 
-Status: current planning baseline as of 2026-07-22.
+Status: planning baseline as of 2026-07-22, amended 2026-12-26.
+
+> **Amendment, 2026-12-26.** The owner uses Munin only through agents and never
+> reads it directly. Features whose main user is a human reader are therefore
+> paused: the inspection surface in Phase 3, and new work on human-reviewed
+> capture in Phase 2. The review inbox that already shipped stays available.
+> The next steps are proposed in
+> [Direction v4](direction-2026-12/hypotes-v4.md) (Swedish), which the owner has
+> not yet decided on. Whether the household pilot, the five-minute install and
+> the appliance profiles should also pause is an open question for the owner.
 
 This roadmap prioritizes work against Munin's product standard:
 
@@ -104,6 +113,8 @@ Exit criteria:
 
 ## Phase 2: Complete human-controlled capture
 
+_New work on human review is paused, see the amendment above._
+
 Goal: turn suggestion-only extraction into a durable, reviewable workflow
 without allowing stored content or models to mutate truth autonomously.
 
@@ -154,6 +165,7 @@ movable without creating a second source of truth.
      atomic or resumable idempotent import.
 
 3. **Thin clients and inspection surface, only after contracts stabilize**
+   (the inspection surface is paused, see the amendment above)
    - TypeScript/Python wrappers over MCP/HTTP rather than a parallel semantic API;
    - a replaceable local surface for search, history, proposal review,
      correction, sharing inspection, retrieval explanation, and export;

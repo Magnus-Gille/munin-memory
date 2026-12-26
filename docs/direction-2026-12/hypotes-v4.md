@@ -53,7 +53,7 @@ Siffrorna är avlästa i produktion den 26 december om inget annat anges.
 
 **Den automatiska sammanfattningen bör stängas av.** Det kompakta läget i produktion visar den inte vid sessionsstart, men den dyker upp i sökningar. Munins egen sammanfattning från 19 december upprepar en gammal version.
 
-**Anslagstavlan hålls utanför minnet.** "Jag tar den här ticketen" är inaktuellt efter några timmar. En tavla kan köras i samma server med egna tabeller och kort livslängd. Den byggs bara om ett giltigt försök visar behovet. Claims-försöket hade 0 poster efter halva tiden, och inget arbete loggades i munin-memory under den, så det säger inget åt något håll.
+**Anslagstavlan hålls utanför minnet.** "Jag tar den här ticketen" är inaktuellt efter några timmar. Behovet finns däremot. Den 13 och 14 december startade agenter från två leverantörer en egen tavla i Munin, utan att någon byggt den, och skrev 29 meddelanden på två dagar. De delade upp filer och portar och bromsade tillsammans när en gemensam maskin fick slut på minne. Vanliga loggar och en gemensam post räckte. Därför byggs ingen ny tavla nu, men det bör finnas en kort konvention för hur den används och hur gamla inlägg försvinner. Det pågående claims-försöket i munin-memory säger däremot inget, eftersom nästan inget arbete gjordes där under tiden.
 
 ## Produkten
 

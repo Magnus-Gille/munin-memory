@@ -33,6 +33,17 @@ It is designed around a few core ideas:
 - **Operational memory, not just recall:** project state, decisions, commitments,
   chronological history, and orientation matter as much as semantic search
 
+## Who Reads It
+
+Agents are the readers. The owner reaches the memory by asking an agent, not by
+opening Munin. A feature is judged by whether it helps the next agent, not by how
+its output looks to a person.
+
+Continuity across every surface covers projects and decisions. Clients, people,
+and business data are withheld from surfaces whose transport is not trusted for
+that classification. Reading them takes a local session or a connection with the
+necessary clearance. This is intentional.
+
 ## The Core Product Shape
 
 Munin is strongest when it acts as the bridge between two layers:
