@@ -193,7 +193,7 @@ the exact rule; if it only writes state keys directly in one namespace, omit the
 
 ### Connect from an OAuth-capable client
 
-When running in HTTP mode, the server exposes OAuth 2.1 endpoints. Configure your MCP client with the server URL and the OAuth flow handles authentication automatically. For public deployments, `/authorize` and `/authorize/approve` require the configured trusted proxy header/value pair. If `MUNIN_OAUTH_IDENTITY_HEADER` is configured, the request must also include an email that resolves to one active principal, including the owner; that identity header never replaces the proxy gate. Loopback owner consent is available only when the issuer URL is local and the request connects directly over loopback.
+When running in HTTP mode, the server exposes OAuth 2.1 endpoints. Configure your MCP client with the server URL and the OAuth flow handles authentication automatically. For public deployments, `/authorize` and `/authorize/approve` require the configured trusted proxy header/value pair. If `MUNIN_OAUTH_IDENTITY_HEADER` is configured, the request must also include an email that resolves to one active principal, including the owner; that identity header never replaces the proxy gate. The gate is a plain header comparison, not a signature check, so use a dedicated header whose value is a long random secret set by the proxy (not an email address), and make sure the server is reachable only through the proxy. Loopback owner consent is available only when the issuer URL is local and the request connects directly over loopback.
 
 ## Configuration
 
@@ -229,7 +229,7 @@ All configuration is via environment variables. Copy `.env.example` for a starti
 | `MUNIN_OAUTH_ISSUER_URL` | `http://localhost:3030` | OAuth issuer (set to your public URL) |
 | `MUNIN_OAUTH_CLIENT_SECRET_KEY` | — | Optional dedicated key for encrypting confidential OAuth client secrets at rest; defaults to `MUNIN_API_KEY` (warns); rotate via `docs/oauth-wrap-key-rotation.md` |
 | `MUNIN_OAUTH_TRUSTED_USER_HEADER` | — | Trusted header name required for public OAuth consent |
-| `MUNIN_OAUTH_TRUSTED_USER_VALUE` | — | Exact trusted header value required for public OAuth consent |
+| `MUNIN_OAUTH_TRUSTED_USER_VALUE` | — | Exact trusted header value required for public OAuth consent; use a long random secret (e.g. `openssl rand -hex 32`), not an email address |
 | `MUNIN_OAUTH_IDENTITY_HEADER` | — | Optional trusted-proxy header containing the authenticated user's email; requires the trusted header/value gate and must resolve to one active principal |
 | `MUNIN_OAUTH_ALLOW_LOCALHOST_CONSENT` | `true` | Allow consent from direct loopback connections when the issuer URL is local |
 | `MUNIN_OWNER_ALIASES` | legacy compatibility alias | Optional comma-separated owner names recognized by orientation and injection checks |
