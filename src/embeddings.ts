@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { getDataDir, vecLoaded, storeEmbedding } from "./db.js";
+import { getDataDir, isSqliteBusyError, vecLoaded, storeEmbedding } from "./db.js";
 import { resolveKnob } from "./profiles.js";
 import { resolveEmbeddingIdentity } from "./internal/embedding-identity.js";
 import { withPinnedEmbeddingSource } from "./internal/embedding-source.js";
@@ -396,13 +396,6 @@ export function resetOrphanedProcessingRows(
 
 export function _getWorkerClaimTokenForTesting(): string {
   return workerClaimToken;
-}
-
-/** True for SQLite lock contention, including extended codes like SQLITE_BUSY_SNAPSHOT. */
-function isSqliteBusyError(err: unknown): err is { code: string } {
-  if (typeof err !== "object" || err === null) return false;
-  const { code } = err as { code?: unknown };
-  return typeof code === "string" && (code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED"));
 }
 
 // better-sqlite3 is synchronous, so every busy attempt blocks the whole event

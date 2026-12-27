@@ -372,8 +372,11 @@ or Wi-Fi reconnecting, instead of leaving the client's server marked failed. Ove
 with `MUNIN_BRIDGE_NETWORK_RETRIES` (0–10) and `MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS`
 (up to 60000). HTTP 502, 503 and 504 answers to read-only requests are retried from
 the same budget: that is what a tunnel or reverse proxy returns while the server
-restarts. When the budget is spent the last response is returned unchanged, so the
-usual HTTP status error is reported. Writes are never retried automatically after a
+restarts. The session-ending `DELETE` is the exception and is not retried. When the
+budget is spent the last response is returned, so the usual HTTP status error is
+reported; if the request timeout expires first, the timeout error is reported instead.
+Time spent on network and gateway retries does not count against the 429 budget above.
+Writes are never retried automatically after a
 thrown network failure or a gateway error, because neither proves the server did not
 apply the request. The server-marked `admission-v1` 429 path above remains retryable because it
 rejects before execution. A write that fails reports what is known: when the chain

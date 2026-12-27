@@ -19,6 +19,7 @@ import {
 import { pathToFileURL } from "node:url";
 import {
   initDatabase,
+  isSqliteBusyError,
   nowUTC,
   pruneExpiredQuerySnapshots,
   pruneCodeHealthRecords,
@@ -83,6 +84,28 @@ export function runMaintenancePrune(database: Database.Database): void {
   pruneRetrievalAnalytics(database, getAnalyticsRetentionDays());
   pruneRedactionLog(database, getRedactionLogRetentionDays());
   pruneReviewProposals(database, maintenanceNow);
+}
+
+/**
+ * Maintenance is best-effort housekeeping. When another process holds the
+ * database lock for longer than busy_timeout the run is skipped and logged,
+ * and the next interval tries again; it must never end the server (MUNIN-491).
+ * Any other error still throws. Returns whether the run completed.
+ */
+export function runMaintenancePruneSkippingBusy(
+  database: Database.Database,
+  label = "prune",
+  additionalCleanup?: () => void,
+): boolean {
+  try {
+    additionalCleanup?.();
+    runMaintenancePrune(database);
+    return true;
+  } catch (err) {
+    if (!isSqliteBusyError(err)) throw err;
+    console.error(`[maintenance] ${label} skipped, database busy (${err.code}); the next interval retries`);
+    return false;
+  }
 }
 
 // --- Configuration ---
@@ -210,8 +233,7 @@ export function startMaintenancePruneTimer(
   }
 
   const timer = setInterval(() => {
-    options.additionalCleanup?.();
-    runMaintenancePrune(database);
+    runMaintenancePruneSkippingBusy(database, "prune", options.additionalCleanup);
   }, intervalMs);
   timer.unref();
   return timer;
@@ -1202,8 +1224,9 @@ async function main() {
   const database = initDatabase(process.env.MUNIN_MEMORY_DB_PATH);
   activeDb = database;
 
-  // Prune old analytics data at startup
-  runMaintenancePrune(database);
+  // Prune old analytics data at startup. A database that is busy right now
+  // must not stop the server from starting; the periodic timer catches up.
+  runMaintenancePruneSkippingBusy(database, "startup prune");
 
   // Initialize embedding pipeline (soft dependency — server works without it)
   const embeddingsReady = await initEmbeddings();

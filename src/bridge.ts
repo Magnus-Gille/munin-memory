@@ -579,6 +579,9 @@ export function createFetchWithTimeout(
     const headers = new Headers(init?.headers);
     headers.set(BRIDGE_REQUEST_ID_HEADER, requestId);
     const readOnly = isReadOnlyBridgeRequest(init);
+    // Session termination (DELETE) is best-effort and the bridge awaits it
+    // before exiting, so a gateway error there is returned at once.
+    const gatewayRetryable = readOnly && (init?.method ?? "GET").toUpperCase() !== "DELETE";
     const controller = new AbortController();
     const timeoutId = setTimeout(
       () => controller.abort(new Error(`Request timeout after ${timeoutMs}ms`)),
@@ -603,6 +606,9 @@ export function createFetchWithTimeout(
       let waitedMs = 0;
       let networkRetriesUsed = 0;
       let networkWaitedMs = 0;
+      // Wall time spent on attempts that ended in a network or gateway retry,
+      // including the backoff. Kept out of the 429 budget, which is separate.
+      let networkSpentMs = 0;
       // One budget for thrown network errors and gateway statuses: both mean
       // "the server could not be reached right now".
       const nextNetworkDelayMs = (): number => {
@@ -618,6 +624,7 @@ export function createFetchWithTimeout(
         now() - startedAt + delayMs < timeoutMs;
 
       while (true) {
+        const attemptStartedAt = now();
         let response: Response;
         try {
           response = await fetchFn(input, {
@@ -641,6 +648,7 @@ export function createFetchWithTimeout(
             );
             await sleep(delayMs, controller.signal);
             networkWaitedMs += delayMs;
+            networkSpentMs += Math.max(0, now() - attemptStartedAt);
             continue;
           }
           const failure = new BridgeNetworkError({
@@ -653,7 +661,7 @@ export function createFetchWithTimeout(
           retryLog(`Request failed: ${failure.message}`);
           throw failure;
         }
-        if (readOnly && BRIDGE_RETRYABLE_GATEWAY_STATUSES.includes(response.status)) {
+        if (gatewayRetryable && BRIDGE_RETRYABLE_GATEWAY_STATUSES.includes(response.status)) {
           const delayMs = nextNetworkDelayMs();
           if (networkRetryFits(delayMs)) {
             networkRetriesUsed += 1;
@@ -663,6 +671,7 @@ export function createFetchWithTimeout(
             await response.body?.cancel().catch(() => {});
             await sleep(delayMs, controller.signal);
             networkWaitedMs += delayMs;
+            networkSpentMs += Math.max(0, now() - attemptStartedAt);
             continue;
           }
           // Budget spent: hand the response back so the caller reports the
@@ -685,7 +694,7 @@ export function createFetchWithTimeout(
         const delayMs = retryAfterMs + jitterMs;
         await response.body?.cancel().catch(() => {});
 
-        const elapsedMs = Math.max(waitedMs, now() - startedAt);
+        const elapsedMs = Math.max(waitedMs, now() - startedAt - networkSpentMs);
         if (
           retriesUsed >= retry.maxRetries ||
           elapsedMs + delayMs > retry.maxWaitMs
@@ -753,12 +762,26 @@ export function createBridge(config: BridgeConfig) {
   let stdinClosed = false;
   let cleaningUp = false;
   let reconnecting = false;
+  // Ids of initialize requests the bridge itself sent while reconnecting.
+  const internalInitIds = new Set<string>();
 
   const sendQueue: JSONRPCMessage[] = [];
   let sending = false;
 
   // Forward server responses to Claude Code via stdio
   function forwardToStdio(message: JSONRPCMessage): void {
+    // The reconnect handshake can time out while its initialize request is
+    // still in flight (for example being retried through an outage). The
+    // answer then arrives here; the client never sent that id.
+    if (
+      !("method" in message) &&
+      "id" in message &&
+      typeof message.id === "string" &&
+      internalInitIds.has(message.id)
+    ) {
+      log("Dropped a late initialize response to the bridge's own reconnect handshake");
+      return;
+    }
     stdio.send(message).catch((err) => log(`Failed to forward to stdio: ${err}`));
   }
 
@@ -827,6 +850,7 @@ export function createBridge(config: BridgeConfig) {
 
       // 5. MCP initialize handshake (bridge-internal, not forwarded to Claude Code)
       const initId = `bridge-init-${Date.now()}`;
+      internalInitIds.add(initId);
 
       const initResponse = await new Promise<JSONRPCMessage>(
         (resolve, reject) => {

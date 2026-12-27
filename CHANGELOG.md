@@ -121,17 +121,24 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
-- The embedding worker no longer ends the server process when the database is locked for
-  longer than `busy_timeout` (MUNIN-491). A `SQLITE_BUSY` or `SQLITE_LOCKED` error in the
-  startup orphan sweep is logged and skipped; in a batch it is logged and the worker backs
-  off (5 s doubling to 60 s) until a batch succeeds. Rows claimed before the lock hit are
-  returned to `pending` by the existing orphan sweep. Other database errors behave as before.
+- The server no longer exits when another process holds the database lock for longer than
+  `busy_timeout` (MUNIN-491). Background work now treats `SQLITE_BUSY` and `SQLITE_LOCKED`
+  as "try again later"; other database errors behave as before.
+  - Embedding worker: the startup orphan sweep is logged and skipped; a batch is logged and
+    the worker backs off (5 s doubling to 60 s) until a batch succeeds. Rows claimed before
+    the lock hit are returned to `pending` by the existing orphan sweep.
+  - Maintenance prune: the startup run and the 60-second timer log and skip the run.
+  - Consolidation worker: the run is logged and skipped; the next interval retries.
 - The stdio bridge now retries read-only requests, including the MCP `initialize`
   handshake, when a proxy or tunnel answers HTTP 502, 503 or 504. It uses the existing
   network retry budget (`MUNIN_BRIDGE_NETWORK_RETRIES`, `MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS`).
   Before, a client that connected during a server restart got the 502 straight away and
-  stayed marked failed until someone reconnected it. Writes are still never retried, and
-  once the budget is spent the last response is returned unchanged.
+  stayed marked failed until someone reconnected it. Writes and the session-ending `DELETE`
+  are not retried. Once the budget is spent the last response is returned.
+- Bridge: time spent retrying network or gateway errors no longer uses up the separate
+  429 retry budget, so an admission 429 after an outage is still retried.
+- Bridge: an `initialize` response that arrives after the reconnect handshake timed out is
+  dropped instead of being forwarded to the client as an answer to a request it never sent.
 - The owner's compact quick reference in `memory_orient` (`compact`/`standard`)
   no longer tells agents to file tickets in `feedback/*`, no longer lists one
   owner's private namespace layout, and no longer prints the `meta/conventions`

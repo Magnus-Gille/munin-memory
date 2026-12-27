@@ -1303,6 +1303,65 @@ describe("startConsolidationWorker / stopConsolidationWorker", () => {
   });
 });
 
+// ─── A locked database must not end the server (MUNIN-491) ───────────────────
+
+describe("consolidation worker while the database is busy (MUNIN-491)", () => {
+  it("skips the run without an unhandled rejection and keeps its schedule", async () => {
+    const savedBaseUrl = process.env.MUNIN_LLM_BASE_URL;
+    const savedInterval = _consolidationConfig.intervalMs;
+    // A custom base URL enables the worker without a key and without the
+    // OpenRouter key check; nothing is consolidated, so no request is made.
+    process.env.MUNIN_LLM_BASE_URL = "http://127.0.0.1:1/v1";
+    _setApiKey(null);
+    _consolidationConfig.intervalMs = 5;
+
+    let busy = false;
+    let prepares = 0;
+    const busyDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            prepares++;
+            if (busy) throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+            return target.prepare(sql);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop);
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const busyLines = () =>
+      errorSpy.mock.calls.map((args) => String(args[0])).filter((line) => line.includes("SQLITE_BUSY"));
+    const onUnhandled = vi.fn();
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      startConsolidationWorker(busyDb);
+      busy = true;
+      await vi.waitFor(
+        () => expect(busyLines().length + onUnhandled.mock.calls.length).toBeGreaterThanOrEqual(2),
+        { timeout: 3000, interval: 5 },
+      );
+      expect(onUnhandled).not.toHaveBeenCalled();
+
+      // Once the lock is gone the worker is still ticking.
+      busy = false;
+      const before = prepares;
+      await vi.waitFor(() => expect(prepares).toBeGreaterThan(before), { timeout: 3000, interval: 5 });
+      await expect(stopConsolidationWorker()).resolves.toBeUndefined();
+      expect(onUnhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      errorSpy.mockRestore();
+      await stopConsolidationWorker();
+      _consolidationConfig.intervalMs = savedInterval;
+      if (savedBaseUrl === undefined) delete process.env.MUNIN_LLM_BASE_URL;
+      else process.env.MUNIN_LLM_BASE_URL = savedBaseUrl;
+    }
+  });
+});
+
 // ─── Shutdown aborts the in-flight LLM call (MUNIN-424) ──────────────────────
 
 describe("stopConsolidationWorker aborts an in-flight LLM call (MUNIN-424)", () => {
