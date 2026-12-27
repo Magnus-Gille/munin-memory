@@ -895,6 +895,131 @@ describe("background worker", () => {
     const vecRow = db.prepare("SELECT entry_id FROM entries_vec WHERE entry_id = ?").get(id);
     expect(vecRow).toBeUndefined();
   });
+
+  describe("database busy (MUNIN-491)", () => {
+    const original = { ..._embeddingConfig };
+    let locker: Database.Database;
+    let errorSpy: MockInstance;
+    const onUnhandled = vi.fn();
+
+    beforeEach(() => {
+      _embeddingConfig.batchDelayMs = 5;
+      _embeddingConfig.busyBackoffBaseMs = 40;
+      _embeddingConfig.busyBackoffMaxMs = 100;
+      db.pragma("busy_timeout = 1");
+      locker = new Database(TEST_DB_PATH);
+      errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      onUnhandled.mockClear();
+      process.on("unhandledRejection", onUnhandled);
+    });
+
+    afterEach(async () => {
+      try {
+        unlock();
+        await stopEmbeddingWorker();
+      } finally {
+        locker.close();
+        process.off("unhandledRejection", onUnhandled);
+        errorSpy.mockRestore();
+        Object.assign(_embeddingConfig, original);
+      }
+    });
+
+    const lock = () => locker.exec("BEGIN IMMEDIATE");
+    const unlock = () => {
+      if (locker.inTransaction) locker.exec("ROLLBACK");
+    };
+    const busyLines = () =>
+      errorSpy.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.startsWith("[embeddings]") && line.includes("SQLITE_BUSY"));
+    const statusOf = (id: string) =>
+      (db.prepare("SELECT embedding_status AS s FROM entries WHERE id = ?").get(id) as { s: string }).s;
+    const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 3000, interval: 5 });
+
+    it.skipIf(!vecAvailable)("starts while the database is locked and embeds after release", async () => {
+      const { id } = writeState(db, "test/busy", "startup", "content about cats", []);
+      lock();
+      expect(() => startEmbeddingWorker(db)).not.toThrow();
+      unlock();
+      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+    });
+
+    it.skipIf(!vecAvailable)("survives locked batch ticks and embeds after release", async () => {
+      const { id } = writeState(db, "test/busy", "tick", "content about cats", []);
+      startEmbeddingWorker(db);
+      lock();
+      await waitFor(() => expect(busyLines().length + onUnhandled.mock.calls.length).toBeGreaterThanOrEqual(2));
+      expect(onUnhandled).not.toHaveBeenCalled();
+      unlock();
+      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+      await expect(stopEmbeddingWorker()).resolves.toBeUndefined();
+      expect(onUnhandled).not.toHaveBeenCalled();
+    });
+
+    it.skipIf(!vecAvailable)("backs off exponentially to the cap and resets after a clean batch", async () => {
+      const retries = () => busyLines().map((line) => line.match(/retrying in (\d+) ms \(streak (\d+)\)/)!.slice(1).map(Number));
+      const { id } = writeState(db, "test/busy", "backoff", "content about cats", []);
+      startEmbeddingWorker(db);
+      lock();
+      const startedAt = Date.now();
+      await waitFor(() => expect(busyLines().length).toBeGreaterThanOrEqual(4));
+      expect(retries().slice(0, 4)).toEqual([[40, 1], [80, 2], [100, 3], [100, 4]]);
+      // The delays are really applied (40 + 80 + 100), not just logged.
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
+
+      unlock();
+      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+      errorSpy.mockClear();
+      lock();
+      await waitFor(() => expect(busyLines().length).toBeGreaterThanOrEqual(1));
+      expect(retries()[0]).toEqual([40, 1]);
+    });
+
+    it.skipIf(!vecAvailable)("backs off when the lock is taken mid-batch and leaves the claim to the sweep", async () => {
+      const { id } = writeState(db, "test/busy", "mid-batch", "content about cats", []);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      _setExtractorForTesting(((text: string, opts: any) => {
+        if (!locker.inTransaction) lock();
+        return mockExtractor(text, opts);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      }) as any);
+
+      startEmbeddingWorker(db);
+      await waitFor(() => expect(busyLines().length).toBeGreaterThanOrEqual(1));
+      expect(statusOf(id)).toBe("processing");
+      expect(onUnhandled).not.toHaveBeenCalled();
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      _setExtractorForTesting(mockExtractor as any);
+      _embeddingConfig.claimTimeoutMs = 1;
+      unlock();
+      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+    });
+
+    it.skipIf(!vecAvailable)("still rejects the batch on a non-busy database error", async () => {
+      writeState(db, "test/busy", "non-busy", "content about cats", []);
+      db.exec(
+        "CREATE TRIGGER fail_generated BEFORE UPDATE OF embedding_status ON entries " +
+          "WHEN new.embedding_status = 'generated' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+      );
+      let release: (() => void) | undefined;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      _setExtractorForTesting(((text: string, opts: any) =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        }).then(() => mockExtractor(text, opts))) as any);
+
+      startEmbeddingWorker(db);
+      await waitFor(() => expect(release).toBeDefined());
+      // stop attaches to the in-flight batch before it is allowed to fail.
+      const stopped = expect(stopEmbeddingWorker()).rejects.toThrow("boom");
+      release!();
+      await stopped;
+      expect(busyLines()).toEqual([]);
+    });
+  });
 });
 
 describe("writeState resets embedding status", () => {

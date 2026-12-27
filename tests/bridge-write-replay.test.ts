@@ -29,7 +29,8 @@ describe("bridge negotiated write recovery", () => {
     const learned: boolean[] = [];
     const responses = [
       new Response("{}", { headers: { "X-Munin-Write-Replay": "v1" } }),
-      new Response("{}", { status: 503, headers: { "X-Munin-Write-Replay": "v1" } }),
+      // 500, not a gateway status: read-only requests retry 502/503/504.
+      new Response("{}", { status: 500, headers: { "X-Munin-Write-Replay": "v1" } }),
       new Response("{}"),
     ];
     const fetcher = createFetchWithTimeout(1000, {

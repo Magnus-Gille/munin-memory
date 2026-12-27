@@ -2817,6 +2817,130 @@ describe("createFetchWithTimeout network retry", () => {
   });
 });
 
+describe("createFetchWithTimeout gateway-error retry", () => {
+  const okResponse = () => new Response("ok", { status: 200 });
+  const gateway = (status: number) => new Response(`upstream ${status}`, { status });
+  let sleep: ReturnType<typeof vi.fn<(d: number, s: AbortSignal) => Promise<void>>>;
+  let logs: string[];
+
+  beforeEach(() => {
+    sleep = vi.fn<(d: number, s: AbortSignal) => Promise<void>>().mockResolvedValue(undefined);
+    logs = [];
+  });
+
+  const SHORT_NETWORK_RETRY = { maxRetries: 2, delaysMs: [150, 500], jitterMs: 50, maxWaitMs: 5000 };
+
+  function make(fetchFn: typeof fetch, extra: Record<string, unknown> = {}) {
+    return createFetchWithTimeout(5000, {
+      fetchFn,
+      sleep,
+      random: () => 0,
+      uuid: () => "req-id-1234",
+      log: (m) => logs.push(m),
+      networkRetry: SHORT_NETWORK_RETRY,
+      ...extra,
+    });
+  }
+
+  it("retries initialize through a 502 while the origin restarts", async () => {
+    // The incident: the app reconnected while the server was restarting and
+    // the tunnel answered 502 for a few seconds.
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(gateway(502))
+      .mockResolvedValueOnce(gateway(502))
+      .mockResolvedValueOnce(okResponse());
+    const body = rpcBody("initialize");
+    const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body });
+    expect(result.status).toBe(200);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([150, 500]);
+    // Same body and request id on every attempt.
+    for (const call of fetchFn.mock.calls) {
+      expect((call[1] as RequestInit).body).toBe(body);
+      expect(new Headers((call[1] as RequestInit).headers).get("X-Munin-Request-Id")).toBe("req-id-1234");
+    }
+    expect(logs).toEqual([
+      "HTTP 502; retry 1/2 in 150ms [request id req-id-1234]",
+      "HTTP 502; retry 2/2 in 500ms [request id req-id-1234]",
+    ]);
+  });
+
+  it("retries 503 and 504 for read-only requests", async () => {
+    for (const status of [503, 504]) {
+      const fetchFn = vi.fn().mockResolvedValueOnce(gateway(status)).mockResolvedValueOnce(okResponse());
+      const result = await make(fetchFn)("https://example.com/mcp", {
+        method: "POST",
+        body: toolCallBody("memory_query"),
+      });
+      expect(result.status).toBe(200);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("discards the gateway response body before retrying", async () => {
+    const first = gateway(502);
+    const cancel = vi.spyOn(first.body!, "cancel");
+    const fetchFn = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(okResponse());
+    await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("never retries a write on a gateway error: the server may have applied it", async () => {
+    for (const status of [502, 503, 504]) {
+      const fetchFn = vi.fn().mockResolvedValue(gateway(status));
+      const result = await make(fetchFn)("https://example.com/mcp", {
+        method: "POST",
+        body: toolCallBody("memory_write"),
+      });
+      expect(result.status).toBe(status);
+      expect(await result.text()).toBe(`upstream ${status}`);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    }
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("returns the last gateway response unchanged once the retry budget is spent", async () => {
+    const fetchFn = vi.fn().mockImplementation(async () => gateway(502));
+    const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("initialize") });
+    // Callers keep seeing the HTTP status error they always saw.
+    expect(result.status).toBe(502);
+    expect(await result.text()).toBe("upstream 502");
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one retry budget between gateway errors and network errors", async () => {
+    const fetchFn = vi
+      .fn()
+      .mockRejectedValueOnce(fetchError("ECONNREFUSED", "x", "connect"))
+      .mockResolvedValueOnce(gateway(502))
+      .mockResolvedValueOnce(gateway(502));
+    const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+    expect(result.status).toBe(502);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([150, 500]);
+  });
+
+  it("does not retry when the backoff would exceed the request timeout", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(gateway(502));
+    const wrapped = createFetchWithTimeout(100, { fetchFn, sleep, random: () => 0, uuid: () => "req-id-1234" });
+    const result = await wrapped("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+    expect(result.status).toBe(502);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves other error statuses alone", async () => {
+    for (const status of [400, 401, 404, 500]) {
+      const fetchFn = vi.fn().mockResolvedValue(gateway(status));
+      const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+      expect(result.status).toBe(status);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    }
+    expect(sleep).not.toHaveBeenCalled();
+  });
+});
+
 describe("failures while the response is read", () => {
   const GUIDANCE =
     "the request may or may not have been applied; check the current state " +
