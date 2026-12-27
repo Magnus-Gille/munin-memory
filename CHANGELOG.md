@@ -90,6 +90,18 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- Token hashes carry an algorithm tag (MUNIN-459, `docs/crypto-agility-audit.md`). New
+  `bearer_tokens.token_hash` and `principals.token_hash` values are stored as `sha256:<hex>`.
+  Existing bare 64-hex rows keep working: lookups match either spelling by exact equality on the
+  indexed column, and a legacy row is rewritten to the tagged form the first time its token
+  authenticates (best effort, never blocks authentication; revoked or expired tokens are not
+  upgraded). No migration. Rolling back to an older build is not transparent for any row written
+  or upgraded by this build (new, rotated or upgraded tokens), because older builds only look up
+  bare hex: re-issue the affected token or rewrite `sha256:<hex>` back to `<hex>`. The same applies
+  to a new-build admin CLI run against an older running server. A bare and a tagged row for one
+  token can coexist in `bearer_tokens` only through manual SQL or a merged restore; revoke both. Onboarding claim hashes (`.env` device state) and OAuth
+  `oauth_tokens` are out of scope.
+
 - Usage analytics record which authenticated client made a call and the namespace it named
   (MUNIN-484, migration v34: two nullable columns on `tool_calls`). The client comes from
   the server's own authentication, never from tool arguments, does not affect access and is
@@ -139,6 +151,14 @@ changelog is the canonical record of what moved.
   429 retry budget, so an admission 429 after an outage is still retried.
 - Bridge: an `initialize` response that arrives after the reconnect handshake timed out is
   dropped instead of being forwarded to the client as an answer to a request it never sent.
+- Retention now covers `retrieval_feedback` (MUNIN-422). Its `query_text` and `detail`
+  were never pruned, so text pasted before the 2026-10-24 masking fix stayed forever. After
+  `MUNIN_ANALYTICS_RETENTION_DAYS` (default 90) the maintenance prune sets both columns to
+  NULL; the row, feedback type and `expected_*` fields remain. **The first prune after
+  deploy blanks that text on all feedback older than the window.** Old backups still hold it,
+  and SQLite WAL/free pages can keep blanked text until overwritten or checkpointed. New
+  feedback `detail` is now masked with `redactSecrets` like `query_text`.
+
 - The owner's compact quick reference in `memory_orient` (`compact`/`standard`)
   no longer tells agents to file tickets in `feedback/*`, no longer lists one
   owner's private namespace layout, and no longer prints the `meta/conventions`

@@ -24,7 +24,8 @@
  */
 
 import Database from "better-sqlite3";
-import { randomBytes, randomUUID, createHash } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { hashTokenForStorage } from "./token-hash.js";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -225,7 +226,7 @@ function auditLog(
 }
 
 function hashToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+  return hashTokenForStorage(token);
 }
 
 export function parseRules(value: string): NamespaceRule[] {

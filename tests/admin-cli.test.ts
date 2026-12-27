@@ -189,7 +189,7 @@ describe("addPrincipal", () => {
       .prepare("SELECT token_hash FROM principals WHERE principal_id = ?")
       .get("agent-skuld") as { token_hash: string };
 
-    const expectedHash = createHash("sha256").update(result.token!).digest("hex");
+    const expectedHash = `sha256:${createHash("sha256").update(result.token!).digest("hex")}`;
     expect(row.token_hash).toBe(expectedHash);
   });
 
@@ -439,11 +439,12 @@ describe("rotateToken", () => {
       .prepare("SELECT token_hash FROM principals WHERE principal_id = ?")
       .get("agent-skuld") as { token_hash: string };
 
-    const newHash = createHash("sha256").update(result!.token).digest("hex");
+    const newHash = `sha256:${createHash("sha256").update(result!.token).digest("hex")}`;
     expect(row.token_hash).toBe(newHash);
 
     const oldHash = createHash("sha256").update(oldToken).digest("hex");
     expect(row.token_hash).not.toBe(oldHash);
+    expect(row.token_hash).not.toBe(`sha256:${oldHash}`);
   });
 
   it("throws for non-agent principal", () => {
