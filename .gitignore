@@ -48,6 +48,7 @@ docs/*
 !docs/archive/
 !docs/archive/prd.md
 !docs/archive/technical-spec.md
+!docs/capture.md
 
 # Debate files — keep only summaries and resolutions
 debate/*
