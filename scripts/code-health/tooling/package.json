@@ -1,0 +1,8 @@
+{
+  "name": "munin-memory-code-health-tooling",
+  "private": true,
+  "description": "Pinned analyzer for the report-only code-health workflow; kept out of the server's dependency tree.",
+  "dependencies": {
+    "knip": "6.59.0"
+  }
+}

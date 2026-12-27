@@ -1,0 +1,62 @@
+name: Code health
+
+# Report-only. Heimdall reads the `code-health-v1` artifact of scheduled and
+# manual runs on main; no other job depends on it. See scripts/code-health/README.md.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: code-health
+
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The CI metric reads ci.yml as it was at each run's commit.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - run: npm run build
+      - name: Measure coverage
+        # A failing test run leaves no trustworthy summary, so the coverage
+        # metric is then reported as failed while the others are still sent.
+        run: |
+          if ! npm run test:coverage; then
+            rm -rf coverage
+            echo "::warning::test run failed; coverage is reported as failed"
+          fi
+      - name: Install the pinned analyzer outside the repository
+        run: |
+          mkdir "$RUNNER_TEMP/tooling"
+          cp scripts/code-health/tooling/package*.json "$RUNNER_TEMP/tooling/"
+          npm ci --ignore-scripts --prefix "$RUNNER_TEMP/tooling"
+      - name: Build the report
+        run: >-
+          node scripts/code-health/collect.mjs
+          --output "$RUNNER_TEMP/code-health-v1"
+          --tooling "$RUNNER_TEMP/tooling"
+          --coverage coverage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: code-health-v1
+          path: ${{ runner.temp }}/code-health-v1/
+          if-no-files-found: error
+          retention-days: 30
