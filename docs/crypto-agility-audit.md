@@ -31,6 +31,8 @@ Risks: constant-time comparison is unaffected (lookup is by index, as today); th
 
 `docs/offsite-backup.md`: backups use an rclone **crypt** remote. rclone crypt is symmetric (XSalsa20-Poly1305 for contents, EME for names) keyed by a password and salt that the operator stores outside Munin and outside the backed-up machine. No GPG/age/RSA/ECC wrapping appears in the documented flow. **Not verified from the repo:** how the operator stores that password and salt (password manager, paper). If it is wrapped by an asymmetric scheme (for example an age or GPG file encrypted to an RSA/ECC key), that wrapper is the quantum-exposed link and should be recorded here by the owner.
 
+**Owner confirmation (2026-12-27):** the password and salt are stored together in the owner's platform password manager (Apple Passwords). No asymmetric file wrapper is used. The platform's cross-device sync uses elliptic-curve keys (P-384, P-256 on older devices) and names no post-quantum scheme ([Apple Platform Security: Secure keychain syncing](https://support.apple.com/guide/security/secure-keychain-syncing-sec0a319b35f/web)), so that sync path is quantum-exposed in the long term, but it is the platform's and nothing in Munin can change it.
+
 ## 5. Suggested follow-ups
 
 - Implement section 2 behind a focused test suite (separate PR, security review).
