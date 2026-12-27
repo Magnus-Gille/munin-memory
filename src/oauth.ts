@@ -31,6 +31,12 @@ import {
   InvalidTokenError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { nowUTC } from "./db.js";
+import {
+  candidateTokenHashes,
+  candidateTokenHashPlaceholders,
+  isLegacyTokenHash,
+  upgradedTokenHash,
+} from "./token-hash.js";
 import { renderConsentPage } from "./consent.js";
 import type { AuthMethod, TransportType } from "./types.js";
 
@@ -653,18 +659,52 @@ export class MuninOAuthProvider implements OAuthServerProvider {
     return undefined;
   }
 
+  private readonly tokenUpgradeWarned = new Set<string>();
+
+  /**
+   * Rewrite a legacy bare-hex token hash to the tagged form after the token authenticated
+   * (MUNIN-459). Best effort and never blocks authentication: the row already matched, and a
+   * failure (read-only DB, UNIQUE clash with an existing tagged row) only leaves it legacy.
+   * The guarded UPDATE only touches the row if it still holds the exact legacy value.
+   */
+  private upgradeLegacyTokenHash(
+    table: "bearer_tokens" | "principals",
+    idColumn: "id" | "principal_id",
+    id: string,
+    storedHash: string,
+  ): void {
+    if (!isLegacyTokenHash(storedHash)) return;
+    try {
+      this.db
+        .prepare(`UPDATE ${table} SET token_hash = ? WHERE ${idColumn} = ? AND token_hash = ?`)
+        .run(upgradedTokenHash(storedHash), id, storedHash);
+    } catch (err) {
+      // Log once per row so a permanent failure (read-only DB, duplicate spelling) cannot flood the log.
+      const key = `${table}:${id}`;
+      if (!this.tokenUpgradeWarned.has(key)) {
+        this.tokenUpgradeWarned.add(key);
+        console.error(
+          `[munin] token hash upgrade skipped for ${table}: ${err instanceof Error ? err.message : "unknown error"}`,
+        );
+      }
+    }
+  }
+
   private verifyDbBearerToken(token: string, farFuture: number): ExtendedAuthInfo | undefined {
-    const bearerHash = createHash("sha256").update(token).digest("hex");
     const dbBearerRow = this.db
       .prepare(
-        `SELECT id, scope FROM bearer_tokens
-         WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+        `SELECT id, scope, token_hash FROM bearer_tokens
+         WHERE token_hash IN (${candidateTokenHashPlaceholders()}) AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
       )
-      .get(bearerHash, new Date().toISOString()) as { id: string; scope: string } | undefined;
+      .get(...candidateTokenHashes(token), new Date().toISOString()) as
+      | { id: string; scope: string; token_hash: string }
+      | undefined;
 
     if (!dbBearerRow) {
       return undefined;
     }
+
+    this.upgradeLegacyTokenHash("bearer_tokens", "id", dbBearerRow.id, dbBearerRow.token_hash);
 
     const scopeClientId =
       dbBearerRow.scope === "owner" ? "legacy-bearer"
@@ -690,15 +730,14 @@ export class MuninOAuthProvider implements OAuthServerProvider {
   }
 
   private verifyAgentServiceToken(token: string, farFuture: number): ExtendedAuthInfo | undefined {
-    const serviceTokenHash = createHash("sha256").update(token).digest("hex");
     const principalRow = this.db
       .prepare(
-        `SELECT principal_id, principal_type, revoked_at, expires_at, transport_type
+        `SELECT principal_id, principal_type, revoked_at, expires_at, transport_type, token_hash
          FROM principals
-         WHERE token_hash = ?`,
+         WHERE token_hash IN (${candidateTokenHashPlaceholders()})`,
       )
-      .get(serviceTokenHash) as
-      | { principal_id: string; principal_type: string; revoked_at: string | null; expires_at: string | null; transport_type: string | null }
+      .get(...candidateTokenHashes(token)) as
+      | { principal_id: string; principal_type: string; revoked_at: string | null; expires_at: string | null; transport_type: string | null; token_hash: string }
       | undefined;
 
     if (!principalRow) {
@@ -711,6 +750,7 @@ export class MuninOAuthProvider implements OAuthServerProvider {
     if (principalRow.expires_at !== null && principalRow.expires_at < new Date().toISOString()) {
       throw new InvalidTokenError("Agent token has expired");
     }
+    this.upgradeLegacyTokenHash("principals", "principal_id", principalRow.principal_id, principalRow.token_hash);
     return {
       token,
       clientId: `principal:${principalRow.principal_id}`,

@@ -1,14 +1,14 @@
 # Crypto-agility audit (MUNIN-459)
 
-Status: audit and proposal only, no code or schema change. Date: 2026-12-13.
+Status: audit and proposal (2026-12-13). Section 2 is implemented (MUNIN-459, `src/token-hash.ts`): new `bearer_tokens`/`principals` hashes are written as `sha256:<hex>`, lookups accept both spellings, and a legacy row is upgraded on first successful use. The optional normalising migration (step 4) was not added; a bare and a tagged duplicate in `bearer_tokens` is therefore possible only through manual SQL or a merged restore. `principals.token_hash` is indexed but not UNIQUE (pre-existing).
 
 ## 1. Inventory
 
 | Item | Where | Primitive | Tagged today? |
 |---|---|---|---|
 | Confidential OAuth client secrets | `oauth_clients.client_secret` (`src/oauth.ts`) | AES-256-GCM, wrap key = SHA-256(raw key material) | **Yes**: `enc:v1:<iv>:<tag>:<ct>`; decrypt rejects any other version |
-| DB bearer tokens | `bearer_tokens.token_hash` (`src/oauth.ts`) | SHA-256 hex of a high-entropy random token | No |
-| Principal service tokens | `principals.token_hash` (`src/access.ts`, `src/admin-cli.ts`) | SHA-256 hex | No |
+| DB bearer tokens | `bearer_tokens.token_hash` (`src/oauth.ts`) | SHA-256 hex of a high-entropy random token | Yes since MUNIN-459 (`sha256:<hex>`; legacy bare hex still read) |
+| Principal service tokens | `principals.token_hash` (`src/access.ts`, `src/admin-cli.ts`) | SHA-256 hex | Yes since MUNIN-459 (as above) |
 | Onboarding/claim secrets | `src/onboarding/state.ts` `hashSecret`, `claim-routes.ts` | SHA-256 | No |
 | PKCE | MCP SDK | S256 (protocol-fixed) | n/a |
 
@@ -35,6 +35,6 @@ Risks: constant-time comparison is unaffected (lookup is by index, as today); th
 
 ## 5. Suggested follow-ups
 
-- Implement section 2 behind a focused test suite (separate PR, security review).
+- ~~Implement section 2~~ done (MUNIN-459); onboarding claim hashes and `oauth_tokens` remain untagged and out of scope.
 - Implement `enc:v2` (section 3) only when a concrete algorithm change is wanted.
 - Owner: record how the crypt password/salt is stored (section 4).

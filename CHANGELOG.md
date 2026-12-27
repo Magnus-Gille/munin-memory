@@ -90,6 +90,18 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- Token hashes carry an algorithm tag (MUNIN-459, `docs/crypto-agility-audit.md`). New
+  `bearer_tokens.token_hash` and `principals.token_hash` values are stored as `sha256:<hex>`.
+  Existing bare 64-hex rows keep working: lookups match either spelling by exact equality on the
+  indexed column, and a legacy row is rewritten to the tagged form the first time its token
+  authenticates (best effort, never blocks authentication; revoked or expired tokens are not
+  upgraded). No migration. Rolling back to an older build is not transparent for any row written
+  or upgraded by this build (new, rotated or upgraded tokens), because older builds only look up
+  bare hex: re-issue the affected token or rewrite `sha256:<hex>` back to `<hex>`. The same applies
+  to a new-build admin CLI run against an older running server. A bare and a tagged row for one
+  token can coexist in `bearer_tokens` only through manual SQL or a merged restore; revoke both. Onboarding claim hashes (`.env` device state) and OAuth
+  `oauth_tokens` are out of scope.
+
 - Usage analytics record which authenticated client made a call and the namespace it named
   (MUNIN-484, migration v34: two nullable columns on `tool_calls`). The client comes from
   the server's own authentication, never from tool arguments, does not affect access and is

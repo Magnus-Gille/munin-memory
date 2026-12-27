@@ -8,9 +8,9 @@
  * Fail-closed: any error in resolveAccessContext returns zero-access context.
  */
 
-import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { nowUTC } from "./db.js";
+import { candidateTokenHashes, candidateTokenHashPlaceholders } from "./token-hash.js";
 import {
   intersectNamespaceSelectors,
   namespaceFilterToSelectors,
@@ -650,14 +650,13 @@ function lookupPrincipalRow(
 
   // 5. Fallback: lookup by token hash (agent service tokens)
   if (row === undefined && token !== undefined) {
-    const tokenHash = createHash("sha256").update(token).digest("hex");
     row = db
       .prepare(
         `SELECT principal_id, principal_type, namespace_rules, revoked_at, expires_at, max_classification, transport_type
          FROM principals
-         WHERE token_hash = ?`
+         WHERE token_hash IN (${candidateTokenHashPlaceholders()})`
       )
-      .get(tokenHash) as PrincipalRow | undefined;
+      .get(...candidateTokenHashes(token)) as PrincipalRow | undefined;
   }
 
   return row;
