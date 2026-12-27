@@ -10,6 +10,10 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- A daily report-only `code-health.yml` workflow measures complexity, unused code, line
+  coverage and first-attempt CI outcomes, and uploads them for Heimdall to collect
+  (MUNIN-494). It does not affect the server. See `scripts/code-health/README.md`.
+
 - `munin-capture` (draft, off by default; MUNIN-487): a Claude Code hook that stores the
   owner's own typed messages as `client-confidential` logs in `captures/<repository>`.
   Nothing installs it. See `docs/capture.md`.
