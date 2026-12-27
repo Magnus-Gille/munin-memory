@@ -4138,6 +4138,16 @@ export function pruneRetrievalAnalytics(
       db.prepare(
         "DELETE FROM tool_calls WHERE timestamp < ?",
       ).run(cutoff);
+
+      // Explicit feedback keeps its row (type counts and expected_* pointers
+      // stay useful) but the free text is blanked after the same window, so
+      // anything pasted into it ages out like retrieval_events.query_text.
+      db.prepare(
+        `UPDATE retrieval_feedback
+            SET query_text = NULL, detail = NULL
+          WHERE created_at < ?
+            AND (query_text IS NOT NULL OR detail IS NOT NULL)`,
+      ).run(cutoff);
     });
 
     txn();
@@ -4204,7 +4214,7 @@ export function logRetrievalFeedback(
       input.expectedNamespace ?? null,
       input.expectedKey ?? null,
       input.expectedEntryId ?? null,
-      input.detail ?? null,
+      typeof input.detail === "string" ? redactSecrets(input.detail) : null,
       now,
     );
 
