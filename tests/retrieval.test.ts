@@ -679,6 +679,35 @@ describe("pruneRetrievalAnalytics", () => {
     expect(sessions.map((s) => s.session_id)).toContain("recent-session");
   });
 
+  it("blanks free text on old retrieval_feedback rows but keeps the rows (MUNIN-422)", () => {
+    const oldTs = new Date(Date.now() - 200 * 24 * 60 * 60 * 1000).toISOString();
+    const insert = db.prepare(
+      `INSERT INTO retrieval_feedback
+         (id, session_id, feedback_type, query_text, expected_namespace, expected_key, detail, created_at)
+       VALUES (?, 'sess', 'bad_results', ?, 'projects/x', 'status', ?, ?)`,
+    );
+    insert.run("old-fb", "old query text", "old detail", oldTs);
+    insert.run("new-fb", "new query text", "new detail", nowUTC());
+
+    pruneRetrievalAnalytics(db, 90);
+
+    const rows = db
+      .prepare(
+        "SELECT id, feedback_type, query_text, detail, expected_namespace, expected_key FROM retrieval_feedback ORDER BY id",
+      )
+      .all() as Array<Record<string, string | null>>;
+    expect(rows).toHaveLength(2);
+    const oldRow = rows.find((r) => r.id === "old-fb")!;
+    expect(oldRow.query_text).toBeNull();
+    expect(oldRow.detail).toBeNull();
+    expect(oldRow.feedback_type).toBe("bad_results");
+    expect(oldRow.expected_namespace).toBe("projects/x");
+    expect(oldRow.expected_key).toBe("status");
+    const newRow = rows.find((r) => r.id === "new-fb")!;
+    expect(newRow.query_text).toBe("new query text");
+    expect(newRow.detail).toBe("new detail");
+  });
+
   it("never throws", () => {
     expect(() => pruneRetrievalAnalytics(db, 90)).not.toThrow();
   });
@@ -707,6 +736,21 @@ describe("logRetrievalFeedback", () => {
     expect(row.detail).toBe("results were irrelevant");
     expect(row.session_id).toBe("session-fb-1");
     expect(row.retrieval_event_id).toBeNull(); // no prior event
+  });
+
+  it("masks secret-shaped values in query_text and detail (MUNIN-422)", () => {
+    const token = "ghp_" + "Q".repeat(36);
+    const id = logRetrievalFeedback(db, {
+      sessionId: "session-fb-redact",
+      feedbackType: "bad_results",
+      queryText: `lookup ${token}`,
+      detail: `I pasted ${token}`,
+    });
+    const row = db
+      .prepare("SELECT query_text, detail FROM retrieval_feedback WHERE id = ?")
+      .get(id) as { query_text: string; detail: string };
+    expect(row.query_text).not.toContain(token);
+    expect(row.detail).not.toContain(token);
   });
 
   it("auto-links to most recent retrieval event in session within window", () => {

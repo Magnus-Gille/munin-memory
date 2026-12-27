@@ -133,6 +133,14 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- Retention now covers `retrieval_feedback` (MUNIN-422). Its `query_text` and `detail`
+  were never pruned, so text pasted before the 2026-10-24 masking fix stayed forever. After
+  `MUNIN_ANALYTICS_RETENTION_DAYS` (default 90) the maintenance prune sets both columns to
+  NULL; the row, feedback type and `expected_*` fields remain. **The first prune after
+  deploy blanks that text on all feedback older than the window.** Old backups still hold it,
+  and SQLite WAL/free pages can keep blanked text until overwritten or checkpointed. New
+  feedback `detail` is now masked with `redactSecrets` like `query_text`.
+
 - The owner's compact quick reference in `memory_orient` (`compact`/`standard`)
   no longer tells agents to file tickets in `feedback/*`, no longer lists one
   owner's private namespace layout, and no longer prints the `meta/conventions`
