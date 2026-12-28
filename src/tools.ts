@@ -12361,11 +12361,7 @@ export function registerTools(
                     expiredCandidateIds.add(id);
                   }
                   expiredFilteredCount = expiredCandidateIds.size;
-                  const cappedHybrid = capQueryCandidates(fuseHybridResults(
-                    lexicalResults,
-                    semanticResults,
-                    relaxedLexical ? relaxedQuery : null,
-                  ));
+                  const cappedHybrid = capQueryCandidates(fuseHybridResults(lexicalResults, semanticResults));
                   hybridResults = cappedHybrid.rows;
                   if (cappedHybrid.truncated) candidatesTruncated = true;
                   results = hybridResults.map((result) => result.entry);

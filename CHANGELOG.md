@@ -113,12 +113,6 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
-- Hybrid search ranks a natural-language question's hits by how much of the question they
-  cover (MUNIN-463). When no entry holds every word, each keyword hit now counts in
-  proportion to the query words it contains, rare words more, so a short note sharing one
-  word no longer outranks the note that answers the question. With the production
-  embedding model, MRR rose from 0.717 to 0.861 on the Swedish/English holdout and from
-  0.611 to 0.707 on LoCoMo sessions. Queries whose words all match are unchanged.
 - A tracked status keeps its ranking lift only in proportion to the query words it
   contains (MUNIN-436). On the Swedish decision fixture the decision now comes first for
   21 of 24 questions, up from 9.

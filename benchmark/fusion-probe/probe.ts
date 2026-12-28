@@ -9,11 +9,12 @@
  *   locomo   LoCoMo questions over sessions or dialog turns (English, human-written)
  *
  * Variants change one thing each:
- *   rrf          behaviour before MUNIN-463: 1/(60+lexical rank) + 1/(60+semantic rank)
+ *   rrf          current behaviour: 1/(60+lexical rank) + 1/(60+semantic rank)
  *   lex2, lex3   lexical leg weighted 2x or 3x
  *   coverage     lexical leg scaled by the share of relaxed query terms in the entry
  *   coverage-idf as coverage, each term weighted by its rarity among the candidates
- *   shipped      the fusion memory_query uses now (coverage-idf, folded, over all indexed fields)
+ *   token-idf    as coverage-idf, but a term counts only as a whole word, as in FTS5
+ *   damp-idf, damp-token-idf  as above, but every hit keeps half of its credit
  * each with the plain query embedding and with BGE's documented query instruction.
  *
  *   npx tsx benchmark/fusion-probe/probe.ts [--locomo locomo10.json]
@@ -40,7 +41,6 @@ import {
   getActiveEmbeddingModel,
   initEmbeddings,
 } from "../../src/embeddings.js";
-import { fuseHybridResults } from "../../src/internal/hybrid-fusion.js";
 import { withQueryProbeLimit } from "../../src/internal/query-probe.js";
 import { buildRelaxedLexicalQuery } from "../../src/internal/reranker.js";
 import { compareHybridResults } from "../../src/internal/retrieval-shared.js";
@@ -56,38 +56,43 @@ const HOLDOUT_NAMESPACE = "benchmark/match-preview-holdout";
 const BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: ";
 
 interface ProbeQuery { id: string; group: string; query: string; expected: string[]; namespace: string }
-interface Legs { lexical: LexicalQueryResult[]; semantic: SemanticQueryResult[]; relaxedTerms: string[] | null; relaxedQuery: string | null }
+interface Legs { lexical: LexicalQueryResult[]; semantic: SemanticQueryResult[]; relaxedTerms: string[] | null }
 type LexicalWeight = (legs: Legs) => (entryId: string) => number;
 
 const constant = (weight: number): LexicalWeight => () => () => weight;
 
-function coverage(idf: boolean): LexicalWeight {
+const words = (text: string): string[] => text.normalize("NFD").replace(/\p{M}+/gu, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+function coverage(idf: boolean, wholeWords = false, floor = 0): LexicalWeight {
   return ({ lexical, relaxedTerms }) => {
     // A strict match holds every term already, so its weight is 1.
     if (!relaxedTerms) return () => 1;
-    const contents = new Map(lexical.map((r) => [r.entry.id, r.entry.content.toLowerCase()]));
+    const contents = new Map(lexical.map((r) => {
+      const content = r.entry.content.toLowerCase();
+      const present = wholeWords ? new Set(words(content)) : null;
+      return [r.entry.id, (term: string) => present ? words(term).every((word) => present.has(word)) : content.includes(term)];
+    }));
     const weights = new Map(relaxedTerms.map((term) => {
-      const df = [...contents.values()].filter((content) => content.includes(term)).length;
+      const df = [...contents.values()].filter((has) => has(term)).length;
       return [term, df === 0 ? 0 : idf ? Math.log(1 + contents.size / df) : 1];
     }));
     const total = [...weights.values()].reduce((a, b) => a + b, 0) || 1;
     return (id) => {
-      const content = contents.get(id)!;
-      return [...weights].reduce((sum, [term, w]) => sum + (content.includes(term) ? w : 0), 0) / total;
+      const has = contents.get(id)!;
+      return floor + (1 - floor) * [...weights].reduce((sum, [term, w]) => sum + (has(term) ? w : 0), 0) / total;
     };
   };
 }
 
-const shipped = (legs: Legs): HybridQueryResult[] =>
-  fuseHybridResults(legs.lexical, legs.semantic, legs.relaxedQuery).slice(0, LEG_LIMIT);
-
-const VARIANTS: Record<string, (legs: Legs) => HybridQueryResult[]> = {
-  rrf: (legs) => fuse(legs, constant(1)),
-  lex2: (legs) => fuse(legs, constant(2)),
-  lex3: (legs) => fuse(legs, constant(3)),
-  coverage: (legs) => fuse(legs, coverage(false)),
-  "coverage-idf": (legs) => fuse(legs, coverage(true)),
-  shipped,
+const VARIANTS: Record<string, LexicalWeight> = {
+  rrf: constant(1),
+  lex2: constant(2),
+  lex3: constant(3),
+  coverage: coverage(false),
+  "coverage-idf": coverage(true),
+  "token-idf": coverage(true, true),
+  "damp-idf": coverage(true, false, 0.5),
+  "damp-token-idf": coverage(true, true, 0.5),
 };
 
 function fuse(legs: Legs, weightFor: LexicalWeight): HybridQueryResult[] {
@@ -120,10 +125,7 @@ async function fetchLegs(db: Database.Database, q: ProbeQuery, instruction: stri
     queryEmbeddingModel: getActiveEmbeddingModel(),
     queryEmbeddingIdentity: getActiveEmbeddingIdentity() ?? "unavailable",
   }));
-  return {
-    lexical: lexical.slice(0, LEG_LIMIT), semantic: semantic.slice(0, LEG_LIMIT), relaxedTerms,
-    relaxedQuery: relaxedTerms ? relaxed : null,
-  };
+  return { lexical: lexical.slice(0, LEG_LIMIT), semantic: semantic.slice(0, LEG_LIMIT), relaxedTerms };
 }
 
 async function buildHoldout(path: string): Promise<ProbeQuery[]> {
@@ -162,8 +164,8 @@ async function probe(name: string, dbPath: string, queries: ProbeQuery[]): Promi
         relaxed: legs.relaxedTerms !== null, gold_lexical_rank: first(legs.lexical), gold_semantic_rank: first(legs.semantic),
         top_semantic_chars: legs.semantic[0]?.entry.content.length ?? null,
       };
-      for (const [variant, fuseLegs] of Object.entries(VARIANTS)) {
-        const ranked = applyProductionReranker(db, fuseLegs(legs).map((r) => r.entry), { query: q.query, namespace: q.namespace }, 20).map((e) => e.id);
+      for (const [variant, weight] of Object.entries(VARIANTS)) {
+        const ranked = applyProductionReranker(db, fuse(legs, weight).map((r) => r.entry), { query: q.query, namespace: q.namespace }, 20).map((e) => e.id);
         const s = scoreQuery({ resultIds: ranked, expectedIds: q.expected });
         row.metrics[`${embedding}/${variant}`] = { r1: s.recallAt1, r5: s.recallAt5, mrr: s.mrr, ndcg5: s.ndcgAt5 };
       }
