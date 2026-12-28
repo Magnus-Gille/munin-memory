@@ -19,7 +19,8 @@ export interface OverwriteReportRow {
   replaced_other_principal: number;
   /** Of `without_cas`: same principal, but another client or session. */
   replaced_other_session: number;
-  /** Of `without_cas`: the previous write predates this measurement. */
+  /** Of `without_cas`: one of the two writes names no session (an older write,
+   *  or an HTTP client that sends no session header), so they cannot be told apart. */
   previous_writer_unknown: number;
   /** Median age, in seconds, of versions replaced from another writer without CAS. */
   median_replaced_age_seconds: number | null;
@@ -51,9 +52,10 @@ type PreviousWriter = "same" | "other_principal" | "other_session" | "unknown";
 function previousWriter(row: MutationRow): PreviousWriter {
   if (row.prev_agent_id === null) return "unknown";
   if (row.prev_agent_id !== row.agent_id) return "other_principal";
-  // Rows from before migration v35 carry no session.
+  if (row.client_id !== null && row.prev_client_id !== null && row.client_id !== row.prev_client_id) return "other_session";
+  // No session: written before migration v35, or by an HTTP client that sends none.
   if (row.session_id === null || row.prev_session_id === null) return "unknown";
-  return row.prev_session_id === row.session_id && row.prev_client_id === row.client_id ? "same" : "other_session";
+  return row.prev_session_id === row.session_id ? "same" : "other_session";
 }
 
 function median(values: number[]): number | null {

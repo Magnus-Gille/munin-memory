@@ -33,6 +33,7 @@ export { fuseHybridResults } from "./internal/hybrid-fusion.js";
 import { withQueryProbeLimit } from "./internal/query-probe.js";
 import {
   writeState,
+  type MutationProvenance,
   patchState,
   type PatchParams,
   type AuditHistoryEntry,
@@ -8586,6 +8587,10 @@ export function registerTools(
     ? undefined
     : reviewSessionIdOverride ?? sessionId ?? randomUUID();
 
+  const writerSessionId = ctx.writerSessionId === undefined ? sessionId : ctx.writerSessionId ?? undefined;
+  const writeProvenance = (callerCas: boolean): MutationProvenance =>
+    ({ callerCas, clientId: ctx.clientId, sessionId: writerSessionId });
+
   // Opt-in token-economy switches (MUNIN-434); defaults list every tool and
   // return full responses. Invalid values are rejected at startup by
   // validateSurfaceConfig, so resolving here cannot silently widen the surface.
@@ -10970,7 +10975,7 @@ export function registerTools(
                     {
                       classification,
                       classificationOverride: classification_override,
-                      provenance: { callerCas: expected_updated_at !== undefined, clientId: ctx.clientId, sessionId },
+                      provenance: writeProvenance(expected_updated_at !== undefined),
                     },
                   ));
                   if ("denied" in guardedPatch) return guardedPatch.denied;
@@ -11163,7 +11168,7 @@ export function registerTools(
                       {
                         classification,
                         classificationOverride: classification_override,
-                        provenance: { callerCas: true, clientId: ctx.clientId, sessionId },
+                        provenance: writeProvenance(true),
                       },
                       correction.validFrom === undefined,
                     )
@@ -11180,7 +11185,7 @@ export function registerTools(
                         classification,
                         classificationOverride: classification_override,
                         createIfAbsent: create_if_absent === true,
-                        provenance: { callerCas: expected_updated_at !== undefined, clientId: ctx.clientId, sessionId },
+                        provenance: writeProvenance(expected_updated_at !== undefined),
                       },
                     ));
                 if ("denied" in guardedWrite) return guardedWrite.denied;
@@ -11539,7 +11544,7 @@ export function registerTools(
                     classificationOverride: classification_override,
                     // The fallback above guards only this handler's own read, so it
                     // does not count as the caller's compare-and-swap.
-                    provenance: { callerCas: expected_updated_at !== undefined, clientId: ctx.clientId, sessionId },
+                    provenance: writeProvenance(expected_updated_at !== undefined),
                   },
                 ));
                 if ("denied" in guardedStatus) return guardedStatus.denied;

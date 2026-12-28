@@ -84,6 +84,15 @@ describe("blind overwrite measurement (MUNIN-471)", () => {
     expect(report()).toMatchObject([{ updates: 1, without_cas: 1, replaced_other_session: 0, previous_writer_unknown: 1, median_replaced_age_seconds: null }]);
   });
 
+  it("counts another client, but calls writers without a session unknown", async () => {
+    const http = (clientId: string) => agent("time-bucket", { ...ownerContext(), clientId, writerSessionId: null });
+    const entry = { namespace: "documents/http", key: "k" };
+    await http("client-a")("memory_write", { ...entry, content: "one" });
+    await http("client-a")("memory_write", { ...entry, content: "two" });
+    await http("client-b")("memory_write", { ...entry, content: "three" });
+    expect(report()).toMatchObject([{ without_cas: 2, replaced_other_session: 1, previous_writer_unknown: 1 }]);
+  });
+
   it("limits the period but still finds a predecessor from before it", async () => {
     const entry = { namespace: "documents/time", key: "k" };
     await agent("session-a")("memory_write", { ...entry, content: "one" });

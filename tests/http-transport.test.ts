@@ -167,6 +167,18 @@ afterEach(() => {
 });
 
 describe("stateless HTTP transport", () => {
+  it("attributes a write to a conversation only when the caller sent a session header (MUNIN-471)", async () => {
+    const write = (id: number, content: string, session?: string) =>
+      callHttpTool(LEGACY_API_KEY, id, "memory_write", { namespace: "documents/http", key: "k", content }, session);
+    await write(1, "one");
+    await write(2, "two", "conversation-a");
+    await write(3, "three", "conversation-a");
+
+    const sessions = db.prepare("SELECT session_id FROM audit_log WHERE namespace = 'documents/http' ORDER BY id").pluck().all();
+    expect(sessions).toEqual([null, expect.stringMatching(/^[0-9a-f]{32}$/), sessions[1]]);
+    expect(JSON.stringify(sessions)).not.toContain("conversation-a");
+  });
+
   it("handles tools/call without an MCP session header", async () => {
     const initializeResponse = await supertest(app)
       .post("/mcp")

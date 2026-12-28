@@ -617,6 +617,11 @@ function getRateLimitIdentity(
   };
 }
 
+/** The header can be an authenticated run handle, so only its digest is stored. */
+function hashSessionHeader(header: string | undefined): string | null {
+  return header === undefined ? null : createHash("sha256").update(header).digest("hex").slice(0, 32);
+}
+
 function deriveAnalyticsSessionId(clientId: string): string {
   const bucketMs = 30 * 60 * 1000;
   const bucket = Math.floor(Date.now() / bucketMs);
@@ -1082,6 +1087,9 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
         authInfo?.transportTypeHint,
       ),
       clientId: authInfo?.clientId,
+      // Only a header the caller sent identifies a conversation. The time-bucket
+      // fallback below would split one writer and merge several (MUNIN-471).
+      writerSessionId: hashSessionHeader(getSessionHeader(req)),
     };
     // Analytics correlation may use the caller's transport header (or the
     // legacy time-bucket fallback), but review authorization must use only a
