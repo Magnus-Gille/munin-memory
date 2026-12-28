@@ -137,6 +137,13 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- OAuth protected-resource metadata is now also served at
+  `/.well-known/oauth-protected-resource/mcp` with `resource` set to the `/mcp` URL, and a
+  401 from `/mcp` points there, as RFC 9728 requires (MUNIN-419). The origin document and
+  all issued tokens keep working.
+- A token request can no longer replace the authorized `resource`: codes and refresh tokens
+  keep the one from the grant (RFC 8707, MUNIN-420). Access never depended on this value.
+
 - Consolidation failures now name their cause (`timeout`, `network`, `http_<status>`,
   `parse`, `snapshot_changed`, `database` or `unknown`) in the server log and in
   `last_error`, never the error text. The worker now takes the least recently

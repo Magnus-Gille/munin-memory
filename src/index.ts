@@ -3,7 +3,8 @@ import Database from "better-sqlite3";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { metadataHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/metadata.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import express from "express";
@@ -918,13 +919,30 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
 
   // --- OAuth endpoints (mounted at root) ---
   // mcpAuthRouter handles: /.well-known/oauth-authorization-server,
-  // /.well-known/oauth-protected-resource/mcp, /authorize, /token, /register, /revoke
+  // /.well-known/oauth-protected-resource (resource = the origin), /authorize,
+  // /token, /register, /revoke
   app.use(
     mcpAuthRouter({
       provider: oauthProvider,
       issuerUrl: issuer,
       scopesSupported: ["mcp:tools"],
       resourceName: "Munin Memory",
+    }),
+  );
+
+  // RFC 9728: the metadata's `resource` must equal the URL the client connects to,
+  // and is served at a path derived from it. The origin document above stays for
+  // clients that already use it. Both describe the same server, and tokens issued
+  // for either remain valid: `resource` is recorded but not used for access.
+  const mcpResourceUrl = new URL("/mcp", issuer);
+  const mcpResourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(mcpResourceUrl);
+  app.use(
+    new URL(mcpResourceMetadataUrl).pathname,
+    metadataHandler({
+      resource: mcpResourceUrl.href,
+      authorization_servers: [issuer.href],
+      scopes_supported: ["mcp:tools"],
+      resource_name: "Munin Memory",
     }),
   );
 
@@ -986,7 +1004,7 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
   // resourceMetadataUrl tells clients where to discover OAuth endpoints (RFC 9728).
   const bearerAuth = requireBearerAuth({
     verifier: oauthProvider,
-    resourceMetadataUrl: new URL(issuerUrl).href.replace(/\/$/, "") + "/.well-known/oauth-protected-resource",
+    resourceMetadataUrl: mcpResourceMetadataUrl,
   });
 
   app.post("/mcp", bearerAuth, async (req: Request, res: Response) => {

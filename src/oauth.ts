@@ -426,7 +426,7 @@ export class MuninOAuthProvider implements OAuthServerProvider {
     authorizationCode: string,
     _codeVerifier?: string,
     redirectUri?: string,
-    resource?: URL,
+    _resource?: URL,
   ): Promise<OAuthTokens> {
     const codeHash = hashOpaqueValue(authorizationCode);
 
@@ -477,7 +477,10 @@ export class MuninOAuthProvider implements OAuthServerProvider {
       }
 
       const scopes: string[] = JSON.parse(row.scopes);
-      const resourceStr = resource?.toString() ?? row.resource ?? undefined;
+      // RFC 8707 section 2.2: a token request cannot widen the grant, so the token
+      // carries the authorized resource whatever the token request names. The
+      // server has one resource, so a differing value needs no rejection.
+      const resourceStr = row.resource ?? undefined;
 
       return this.issueTokenPair(client.client_id, scopes, resourceStr, row.principal_id ?? undefined);
     });
@@ -502,7 +505,7 @@ export class MuninOAuthProvider implements OAuthServerProvider {
     client: OAuthClientInformationFull,
     refreshToken: string,
     scopes?: string[],
-    resource?: URL,
+    _resource?: URL,
   ): Promise<OAuthTokens> {
     const refreshTokenHash = hashOpaqueValue(refreshToken);
 
@@ -561,7 +564,8 @@ export class MuninOAuthProvider implements OAuthServerProvider {
         )
         .run(refreshTokenHash);
 
-      const resourceStr = resource?.toString() ?? row.resource ?? undefined;
+      // The grant's resource, as in exchangeAuthorizationCode.
+      const resourceStr = row.resource ?? undefined;
       return this.issueTokenPair(client.client_id, tokenScopes, resourceStr, row.principal_id ?? undefined);
     });
 

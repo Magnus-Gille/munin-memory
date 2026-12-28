@@ -504,6 +504,20 @@ describe("stateless HTTP transport", () => {
       .expect(401);
   });
 
+  it("serves RFC 9728 metadata for the origin and for /mcp, and points 401 at the latter", async () => {
+    const host = { Host: "127.0.0.1:3030" };
+    const unauthorized = await supertest(app).post("/mcp").set(host).send({}).expect(401);
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(unauthorized.headers["www-authenticate"])![1];
+    expect(new URL(metadataUrl).pathname).toBe("/.well-known/oauth-protected-resource/mcp");
+
+    const forMcp = await supertest(app).get(new URL(metadataUrl).pathname).set(host).expect(200);
+    const forOrigin = await supertest(app).get("/.well-known/oauth-protected-resource").set(host).expect(200);
+    const origin = new URL(metadataUrl).origin;
+    expect(forMcp.body.resource).toBe(`${origin}/mcp`);
+    expect(forOrigin.body.resource).toBe(`${origin}/`);
+    expect({ ...forMcp.body, resource: null }).toEqual({ ...forOrigin.body, resource: null });
+  });
+
   it("returns 405 for GET and DELETE on /mcp", async () => {
     const headers = {
       Authorization: `Bearer ${LEGACY_API_KEY}`,
