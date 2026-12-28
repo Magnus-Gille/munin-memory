@@ -1742,6 +1742,7 @@ describe("consolidation retry × circuit breaker (#131)", () => {
 
   it.each<[string, () => Promise<Response>]>([
     ["timeout", () => Promise.reject(new DOMException(SENSITIVE, "TimeoutError"))],
+    ["timeout", () => Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error(SENSITIVE), { code: "UND_ERR_CONNECT_TIMEOUT" }) }))],
     ["http_503", () => Promise.resolve(new Response(SENSITIVE, { status: 503 }))],
     ["network", () => Promise.reject(new TypeError("fetch failed", { cause: new Error(SENSITIVE) }))],
     ["parse", () => Promise.resolve(new Response(`${SENSITIVE} is not json`))],
@@ -1794,6 +1795,26 @@ describe("consolidation retry × circuit breaker (#131)", () => {
       expect(getConsolidationHealth().circuit_breaker_tripped).toBe(false);
     } finally {
       vi.useRealTimers();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("busy healthy namespaces do not starve one that failed before (MUNIN-493)", async () => {
+    _consolidationConfig.batchSize = 1;
+    seedLogs("projects/a", _consolidationConfig.minLogs + 1);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(new Response("", { status: 500 })).mockResolvedValue(okResponse) as unknown as typeof fetch;
+    try {
+      await processConsolidationBatch();
+      expect(readState(db, "projects/a", "synthesis")).toBeNull();
+      // Two healthy namespaces refill before every run and always fill the batch.
+      for (let i = 0; i < 3; i++) {
+        seedLogs("projects/b", _consolidationConfig.minLogs + 5);
+        seedLogs("projects/c", _consolidationConfig.minLogs + 5);
+        await processConsolidationBatch();
+      }
+      expect(readState(db, "projects/a", "synthesis")).not.toBeNull();
+    } finally {
       globalThis.fetch = originalFetch;
     }
   });
