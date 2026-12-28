@@ -1119,7 +1119,7 @@ describe("initEmbeddings", () => {
       expect(await initEmbeddings()).toBe(false);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("Failed to initialize embedding model"));
-      expect(env.allowRemoteModels).toBe(true);
+      expect(env.fetch).toBe(fetchSpy);
     } finally {
       _embeddingConfig.localOnly = false;
       fetchSpy.mockRestore();

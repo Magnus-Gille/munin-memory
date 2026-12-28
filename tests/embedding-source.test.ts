@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AutoConfig, env } from "@huggingface/transformers";
+import { AutoConfig, AutoTokenizer, env } from "@huggingface/transformers";
 import { withPinnedEmbeddingSource } from "../src/internal/embedding-source.js";
 
 const REVISION = "0123456789abcdef0123456789abcdef01234567";
@@ -19,6 +19,7 @@ function sourceState() {
   useCustomCache: env.useCustomCache,
   remoteHost: env.remoteHost,
   remotePathTemplate: env.remotePathTemplate,
+  fetch: env.fetch,
   };
 }
 const originalSourceState = sourceState();
@@ -91,6 +92,36 @@ describe("withPinnedEmbeddingSource", () => {
 
     expect(fetch).not.toHaveBeenCalled();
     expect(readdirSync(cacheDir).sort()).toEqual(["owner"]);
+  });
+
+  it("serves the unpinned lookups of a local-only load from the pinned cache without network", async () => {
+    const root = fixtureDirectory();
+    const cacheDir = join(root, "cache");
+    const pinnedDir = join(cacheDir, "owner/local-only", REVISION);
+    writeConfig(pinnedDir, "pinned");
+    writeFileSync(join(pinnedDir, "tokenizer_config.json"), JSON.stringify({ tokenizer_class: "BertTokenizer" }));
+    writeFileSync(join(pinnedDir, "tokenizer.json"), JSON.stringify({
+      version: "1.0", added_tokens: [], normalizer: null, pre_tokenizer: { type: "Whitespace" },
+      post_processor: null, decoder: null,
+      model: { type: "WordPiece", unk_token: "[UNK]", continuing_subword_prefix: "##", max_input_chars_per_word: 100, vocab: { "[UNK]": 0, hello: 1 } },
+    }));
+    const fetch = vi.spyOn(env, "fetch").mockRejectedValue(new Error("network must not be used"));
+
+    await withPinnedEmbeddingSource(env, cacheDir, async () => {
+      // As pipeline() does: no revision, cache_dir or local_files_only.
+      expect(await AutoConfig.from_pretrained("owner/local-only")).toMatchObject({ num_hidden_layers: 3 });
+      const tokenizer = await AutoTokenizer.from_pretrained("owner/local-only", { local_files_only: true, revision: REVISION });
+      expect(tokenizer.encode("hello")).toEqual([1]);
+      // Nothing but the pinned model's own metadata is served.
+      for (const url of [
+        "https://huggingface.co/other/model/resolve/main/config.json",
+        "https://huggingface.co/owner/local-only/resolve/main/../config.json",
+        "https://example.com/config.json",
+      ]) expect((await env.fetch(url)).status).toBe(404);
+    }, { model: "owner/local-only", revision: REVISION });
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(env.fetch).toBe(fetch);
   });
 
   it("preserves an offline caller policy on a revision cache miss", async () => {

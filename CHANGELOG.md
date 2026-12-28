@@ -158,9 +158,10 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
-- `MUNIN_EMBEDDINGS_LOCAL_ONLY=true` no longer contacts huggingface.co when the embedding
-  model is missing from the local cache (MUNIN-497). One lookup of the model's `config.json`
-  ignored the setting. No memory content was sent, and a cached model loads as before.
+- `MUNIN_EMBEDDINGS_LOCAL_ONLY=true` now works without a network connection and never
+  contacts huggingface.co (MUNIN-497). The model library looked up two metadata files online
+  even when the model was cached, so an offline start lost semantic search. No memory
+  content was sent.
 
 - OAuth protected-resource metadata is now also served at
   `/.well-known/oauth-protected-resource/mcp` with `resource` set to the `/mcp` URL, and a

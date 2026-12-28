@@ -1,11 +1,40 @@
-import { mkdirSync, mkdtempSync, rmdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import type { env as TransformersEnv } from "@huggingface/transformers";
 
 type ModelSourceEnv = Pick<typeof TransformersEnv,
   "localModelPath" | "allowLocalModels" | "allowRemoteModels" | "cacheDir" |
-  "useFSCache" | "useBrowserCache" | "useCustomCache" | "remoteHost" | "remotePathTemplate">;
+  "useFSCache" | "useBrowserCache" | "useCustomCache" | "remoteHost" | "remotePathTemplate" | "fetch">;
+const REMOTE_HOST = "https://huggingface.co/";
 let sourceLoadQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Stand-in for the Hub when only local files are allowed. pipeline() first looks
+ * up config.json and tokenizer_config.json on "main" and ignores the caller's
+ * revision, cache_dir and local_files_only while doing so. Those files are cached
+ * under the pinned revision only, so answer from there; anything else is a 404.
+ */
+function cachedHubFetch(cacheDir: string, pinned: { model: string; revision: string }): ModelSourceEnv["fetch"] {
+  const base = `${REMOTE_HOST}${pinned.model}/resolve/main/`;
+  return async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const file = url.startsWith(base) ? url.slice(base.length) : "";
+    if (!/^[\w-]+\.json$/.test(file)) return new Response(null, { status: 404 });
+    let content: Uint8Array<ArrayBuffer>;
+    try {
+      content = readFileSync(join(cacheDir, pinned.model, pinned.revision, file));
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+    if (new Headers(init?.headers).has("range")) {
+      return new Response(content.subarray(0, 1), {
+        status: 206,
+        headers: { "content-range": `bytes 0-0/${content.byteLength}` },
+      });
+    }
+    return new Response(content, { headers: { "content-length": String(content.byteLength) } });
+  };
+}
 
 /**
  * Transformers ignores revisions for local models, but rejects cache-only loads
@@ -13,15 +42,13 @@ let sourceLoadQueue: Promise<void> = Promise.resolve();
  * only the revision-scoped FileCache or pinned Hub URL can provide model files.
  * Serialize our loads because Transformers env is process-global.
  *
- * `localOnly` also blocks remote loads here: pipeline() does not pass
- * local_files_only on to its first config.json lookup, so that option alone
- * still contacts the Hub when the model is not cached.
+ * `localOnly` names the pinned model to serve without any network access.
  */
 export async function withPinnedEmbeddingSource<T>(
   env: ModelSourceEnv,
   cacheDir: string,
   load: () => Promise<T>,
-  localOnly = false,
+  localOnly?: { model: string; revision: string },
 ): Promise<T> {
   const previousLoad = sourceLoadQueue;
   let release!: () => void;
@@ -32,7 +59,7 @@ export async function withPinnedEmbeddingSource<T>(
     allowRemoteModels: env.allowRemoteModels, cacheDir: env.cacheDir,
     useFSCache: env.useFSCache, useBrowserCache: env.useBrowserCache,
     useCustomCache: env.useCustomCache, remoteHost: env.remoteHost,
-    remotePathTemplate: env.remotePathTemplate,
+    remotePathTemplate: env.remotePathTemplate, fetch: env.fetch,
   };
   let emptyRoot: string | undefined;
   try {
@@ -40,9 +67,9 @@ export async function withPinnedEmbeddingSource<T>(
     emptyRoot = mkdtempSync(join(cacheDir, ".munin-empty-model-source-"));
     Object.assign(env, {
       localModelPath: emptyRoot, allowLocalModels: true,
-      allowRemoteModels: previous.allowRemoteModels && !localOnly,
       cacheDir, useFSCache: true, useBrowserCache: false, useCustomCache: false,
-      remoteHost: "https://huggingface.co/", remotePathTemplate: "{model}/resolve/{revision}/",
+      remoteHost: REMOTE_HOST, remotePathTemplate: "{model}/resolve/{revision}/",
+      ...(localOnly ? { fetch: cachedHubFetch(cacheDir, localOnly) } : {}),
     });
     return await load();
   } finally {
