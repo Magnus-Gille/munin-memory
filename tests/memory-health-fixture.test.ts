@@ -30,7 +30,7 @@ const __dirname = dirname(__filename);
 const FIXTURE_PATH = join(__dirname, "..", "docs", "examples", "memory-health.json");
 
 // ---------------------------------------------------------------------------
-// The 7 contract section names — canonical as of schema_version 2
+// The 8 contract section names — canonical as of schema_version 2
 // ---------------------------------------------------------------------------
 const CONTRACT_SECTIONS = [
   "embedding",
@@ -40,6 +40,7 @@ const CONTRACT_SECTIONS = [
   "maintenance",
   "consolidation",
   "security_events",
+  "doctor",
 ];
 
 // ---------------------------------------------------------------------------
@@ -146,7 +147,7 @@ function collectKeyPaths(obj: unknown, prefix = ""): string[] {
 // ---------------------------------------------------------------------------
 
 describe("memory_health fixture drift-guard", () => {
-  it("committed fixture has schema_version 2 and exactly 7 contract sections", () => {
+  it("committed fixture has schema_version 2 and exactly 8 contract sections", () => {
     const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf-8")) as Record<string, unknown>;
     expect(fixture["schema_version"]).toBe(2);
     const sections = Object.keys(

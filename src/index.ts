@@ -3,7 +3,8 @@ import Database from "better-sqlite3";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { metadataHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/metadata.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import express from "express";
@@ -30,6 +31,7 @@ import { buildServerInstructions, REGISTERED_TOOL_NAMES, registerTools } from ".
 import { resolveResponseMode, resolveToolProfile } from "./surface.js";
 import { initEmbeddings, startEmbeddingWorker, stopEmbeddingWorker } from "./embeddings.js";
 import { initConsolidation, startConsolidationWorker, stopConsolidationWorker } from "./consolidation.js";
+import { startDoctor, stopDoctor } from "./doctor.js";
 import { getConfiguredLegacyBearerTransportType, resolveAccessContext } from "./access.js";
 import type { AccessContext } from "./access.js";
 import { getLibrarianConfigWarnings, type LibrarianRuntimeConfig } from "./librarian.js";
@@ -615,6 +617,12 @@ function getRateLimitIdentity(
   };
 }
 
+/** The header can be an authenticated run handle, so only its digest is stored. */
+function hashSessionHeader(header: string | undefined): string | null {
+  const value = header?.trim();
+  return value ? createHash("sha256").update(value).digest("hex").slice(0, 32) : null;
+}
+
 function deriveAnalyticsSessionId(clientId: string): string {
   const bucketMs = 30 * 60 * 1000;
   const bucket = Math.floor(Date.now() / bucketMs);
@@ -918,13 +926,30 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
 
   // --- OAuth endpoints (mounted at root) ---
   // mcpAuthRouter handles: /.well-known/oauth-authorization-server,
-  // /.well-known/oauth-protected-resource/mcp, /authorize, /token, /register, /revoke
+  // /.well-known/oauth-protected-resource (resource = the origin), /authorize,
+  // /token, /register, /revoke
   app.use(
     mcpAuthRouter({
       provider: oauthProvider,
       issuerUrl: issuer,
       scopesSupported: ["mcp:tools"],
       resourceName: "Munin Memory",
+    }),
+  );
+
+  // RFC 9728: the metadata's `resource` must equal the URL the client connects to,
+  // and is served at a path derived from it. The origin document above stays for
+  // clients that already use it. Both describe the same server, and tokens issued
+  // for either remain valid: `resource` is recorded but not used for access.
+  const mcpResourceUrl = new URL("/mcp", issuer);
+  const mcpResourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(mcpResourceUrl);
+  app.use(
+    new URL(mcpResourceMetadataUrl).pathname,
+    metadataHandler({
+      resource: mcpResourceUrl.href,
+      authorization_servers: [issuer.href],
+      scopes_supported: ["mcp:tools"],
+      resource_name: "Munin Memory",
     }),
   );
 
@@ -986,7 +1011,7 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
   // resourceMetadataUrl tells clients where to discover OAuth endpoints (RFC 9728).
   const bearerAuth = requireBearerAuth({
     verifier: oauthProvider,
-    resourceMetadataUrl: new URL(issuerUrl).href.replace(/\/$/, "") + "/.well-known/oauth-protected-resource",
+    resourceMetadataUrl: mcpResourceMetadataUrl,
   });
 
   app.post("/mcp", bearerAuth, async (req: Request, res: Response) => {
@@ -1063,6 +1088,9 @@ export function createHttpApp(options: HttpAppOptions): { app: express.Express; 
         authInfo?.transportTypeHint,
       ),
       clientId: authInfo?.clientId,
+      // Only a header the caller sent identifies a conversation. The time-bucket
+      // fallback below would split one writer and merge several (MUNIN-471).
+      writerSessionId: hashSessionHeader(getSessionHeader(req)),
     };
     // Analytics correlation may use the caller's transport header (or the
     // legacy time-bucket fallback), but review authorization must use only a
@@ -1248,6 +1276,7 @@ async function main() {
 
   if (transportMode === "http") {
     await startHttp(database);
+    startDoctor(database);
   } else {
     await startStdio(database);
   }
@@ -1393,6 +1422,7 @@ function shutdown(exitCode = 0): Promise<void> {
   shutdownStarted = true;
   stopMaintenancePruneTimer(cleanupTimerId);
   cleanupTimerId = undefined;
+  stopDoctor();
   return runGracefulShutdown({
     httpServer: activeHttpServer,
     stopAccessLog: stopDefaultAccessLog,

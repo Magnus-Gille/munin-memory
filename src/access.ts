@@ -38,6 +38,11 @@ export interface AccessContext {
   transportType?: TransportType;
   /** Client the HTTP layer authenticated. Telemetry only; never an access input. */
   clientId?: string;
+  /**
+   * Conversation that a write is attributed to in the audit log. `null` means the
+   * transport cannot tell conversations apart; unset means "use the session ID".
+   */
+  writerSessionId?: string | null;
 }
 
 // ---------------------------------------------------------------------------

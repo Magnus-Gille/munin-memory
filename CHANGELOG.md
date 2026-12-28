@@ -10,6 +10,27 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- `munin-admin testing purge [testing/<name>] [--confirm]` deletes state entries and logs
+  below `testing/`, so user tests can be cleaned up without turning on
+  `MUNIN_ALLOW_NAMESPACE_DELETE` (MUNIN-279). It lists first and deletes only with
+  `--confirm`. No MCP tool exposes it, and logs elsewhere stay append-only. Cross-references
+  and consolidation state of a purged namespace go too, and the command exits 1 if it had to
+  leave a namespace behind.
+
+- Memory self-test (MUNIN-442). Every hour the HTTP server writes a random phrase as each
+  active principal, reads it back, and finds it with lexical and semantic search, inside a
+  transaction that is always rolled back. A failure names the principal, the namespace and
+  the exact step, in the server log, a new `doctor` section of `memory_health` and the
+  owner's `memory_orient` maintenance list. `munin-admin doctor run` runs it on demand
+  (without semantic search). `MUNIN_DOCTOR_INTERVAL_MINUTES` sets the interval; `0` turns
+  it off.
+
+- `munin-admin analytics overwrites [--days <n>]` reports, per namespace root, how often a
+  state entry was replaced without `expected_updated_at` when another principal, client or
+  session had written the replaced version (MUNIN-471). Migration v35 adds three nullable
+  audit columns for it; they hold no content and `memory_history` does not return them.
+  Write behavior is unchanged.
+
 - A daily report-only `code-health.yml` workflow measures complexity, unused code, line
   coverage and first-attempt CI outcomes, and uploads them for Heimdall to collect
   (MUNIN-494). It does not affect the server. See `scripts/code-health/README.md`.
@@ -90,6 +111,10 @@ changelog is the canonical record of what moved.
 
 ### Changed
 
+- A tracked status keeps its ranking lift only in proportion to the query words it
+  contains (MUNIN-436). On the Swedish decision fixture the decision now comes first for
+  21 of 24 questions, up from 9.
+
 - Token hashes carry an algorithm tag (MUNIN-459, `docs/crypto-agility-audit.md`). New
   `bearer_tokens.token_hash` and `principals.token_hash` values are stored as `sha256:<hex>`.
   Existing bare 64-hex rows keep working: lookups match either spelling by exact equality on the
@@ -132,6 +157,13 @@ changelog is the canonical record of what moved.
   falls back to `MUNIN_API_KEY` (no dedicated `MUNIN_OAUTH_CLIENT_SECRET_KEY`).
 
 ### Fixed
+
+- OAuth protected-resource metadata is now also served at
+  `/.well-known/oauth-protected-resource/mcp` with `resource` set to the `/mcp` URL, and a
+  401 from `/mcp` points there, as RFC 9728 requires (MUNIN-419). The origin document and
+  all issued tokens keep working.
+- A token request can no longer replace the authorized `resource`: codes and refresh tokens
+  keep the one from the grant (RFC 8707, MUNIN-420). Access never depended on this value.
 
 - Consolidation failures now name their cause (`timeout`, `network`, `http_<status>`,
   `parse`, `snapshot_changed`, `database` or `unknown`) in the server log and in

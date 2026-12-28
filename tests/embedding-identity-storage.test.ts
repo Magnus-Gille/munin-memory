@@ -32,12 +32,16 @@ it("adds nullable identity once without relabeling or mutating legacy memory", (
       migration.up(legacy);
       legacy.prepare("INSERT INTO schema_version VALUES (?, '2026-10-17')").run(migration.version);
     }
-    writeState(legacy, "projects/legacy", "status", "legacy human content", []);
+    // Plain SQL: today's writeState expects columns that a v30 database lacks.
+    legacy.prepare(
+      `INSERT INTO entries (id, namespace, key, entry_type, content, tags, agent_id, created_at, updated_at, valid_from)
+       VALUES ('legacy', 'projects/legacy', 'status', 'state', 'legacy human content', '[]', 'default', '2026-10-17', '2026-10-17', '2026-10-17')`,
+    ).run();
     legacy.exec("UPDATE entries SET embedding_status='generated', embedding_model='synthetic-model'");
     const before = humanRows(legacy);
     runMigrations(legacy);
     runMigrations(legacy);
-    expect(getSchemaVersion(legacy)).toBe(34);
+    expect(getSchemaVersion(legacy)).toBe(35);
     expect(legacy.prepare("PRAGMA table_info(entries)").all()).toContainEqual(expect.objectContaining({ name: "embedding_identity", notnull: 0 }));
     expect(legacy.prepare("SELECT embedding_identity FROM entries").get()).toEqual({ embedding_identity: null });
     expect(humanRows(legacy)).toEqual(before);

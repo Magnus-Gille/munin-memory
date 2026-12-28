@@ -484,7 +484,7 @@ describe("migration v29 — bind code-health receipts to retained records", () =
     runMigrations(db);
     const columns = db.prepare("PRAGMA table_info(write_receipts)").all() as Array<{ name: string; notnull: number }>;
     expect(columns.find(({ name }) => name === "code_health_record_id")).toMatchObject({ notnull: 0 });
-    expect(getSchemaVersion(db)).toBe(34);
+    expect(getSchemaVersion(db)).toBe(35);
     db.close();
   });
 
@@ -575,7 +575,7 @@ describe("migration v30 — repair managed-row FTS exclusion", () => {
 
     runMigrations(db);
 
-    expect(getSchemaVersion(db)).toBe(34);
+    expect(getSchemaVersion(db)).toBe(35);
     expect(find("livecodehealthmigrationtoken")).toHaveLength(0);
     expect(find("orphanedcodehealthmigrationtoken")).toHaveLength(0);
     expect(find("ordinarywebfetch")).toHaveLength(1);
@@ -1655,7 +1655,7 @@ describe("migration v32 — entries_au fires only for indexed columns (#412)", (
   it("declares the indexed column list in sqlite_master on fresh and upgraded databases", () => {
     const fresh = openRawDb();
     runMigrations(fresh);
-    expect(getSchemaVersion(fresh)).toBe(34);
+    expect(getSchemaVersion(fresh)).toBe(35);
     expect(triggerSql(fresh)).toMatch(/AFTER UPDATE OF content, namespace, key, tags, rowid ON entries\b/);
     fresh.close();
     cleanupTestDb();
@@ -1774,7 +1774,7 @@ describe("migration v32 — entries_au fires only for indexed columns (#412)", (
     const v32 = migrations.find(({ version }) => version === 32)!;
     db.transaction(() => v32.up(db))();
 
-    expect(getSchemaVersion(db)).toBe(34);
+    expect(getSchemaVersion(db)).toBe(35);
     expect(db.prepare("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'marker'").all()).toEqual(ftsBefore);
     expect(matchIds(db, "web fetch")).toEqual(["e1"]);
     expect(matchIds(db, "hidden")).toEqual([]);
@@ -1800,12 +1800,28 @@ describe("migration v33 — embedding claim ownership (MUNIN-170)", () => {
     const v33 = migrations.find(({ version }) => version === 33)!;
     db.transaction(() => v33.up(db))();
 
-    expect(getSchemaVersion(db)).toBe(34);
+    expect(getSchemaVersion(db)).toBe(35);
     const cols = (db.prepare("PRAGMA table_info(entries)").all() as Array<{ name: string }>).map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(["embedding_claimed_at", "embedding_claim_token"]));
     expect(
       db.prepare("SELECT embedding_status, embedding_claimed_at, embedding_claim_token FROM entries WHERE id = 'e1'").get(),
     ).toEqual({ embedding_status: "processing", embedding_claimed_at: null, embedding_claim_token: null });
+    db.close();
+  });
+});
+
+describe("migration v35 — write provenance (MUNIN-471)", () => {
+  it("adds nullable columns, keeps older rows unrecorded, and is idempotent", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 34);
+    db.prepare("INSERT INTO audit_log (timestamp, agent_id, action, namespace, key) VALUES ('2026-12-01T00:00:00.000Z', 'owner', 'write', 'projects/m35', 'k')").run();
+
+    runMigrations(db);
+    const v35 = migrations.find(({ version }) => version === 35)!;
+    db.transaction(() => v35.up(db))();
+
+    expect(getSchemaVersion(db)).toBe(35);
+    expect(db.prepare("SELECT used_cas, client_id, session_id FROM audit_log").all()).toEqual([{ used_cas: null, client_id: null, session_id: null }]);
     db.close();
   });
 });

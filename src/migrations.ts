@@ -1484,6 +1484,19 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 35,
+    description: "Record write preconditions and writer session on state mutations (MUNIN-471)",
+    up: (db) => {
+      // NULL means not recorded: older rows, server-internal writes and other actions.
+      const columns = new Set(
+        (db.prepare("PRAGMA table_info(audit_log)").all() as Array<{ name: string }>).map((c) => c.name),
+      );
+      for (const [name, type] of [["used_cas", "INTEGER"], ["client_id", "TEXT"], ["session_id", "TEXT"]]) {
+        if (!columns.has(name)) db.exec(`ALTER TABLE audit_log ADD COLUMN ${name} ${type}`);
+      }
+    },
+  },
 ];
 
 /**

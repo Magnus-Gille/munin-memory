@@ -223,6 +223,7 @@ All configuration is via environment variables. Copy `.env.example` for a starti
 | `MUNIN_EMBEDDINGS_ENABLED` | `true` | Enable semantic search |
 | `MUNIN_EMBEDDINGS_MODEL` | profile-dependent; otherwise `Xenova/bge-small-en-v1.5` | Local embedding model |
 | `MUNIN_EMBEDDINGS_REVISION` | built-in BGE/MiniLM commit pins | Immutable 40-character Hugging Face commit SHA; required for custom models |
+| `MUNIN_DOCTOR_INTERVAL_MINUTES` | `60` | HTTP server only: minutes between memory self-tests. Each run writes, reads back and searches for a random phrase as every active principal, then rolls it back. `0` turns it off. Results: server log, `memory_health` and `memory_orient`; on demand with `munin-admin doctor run` |
 | `MUNIN_SEMANTIC_ENABLED` | `true` | Allow semantic search requests |
 | `MUNIN_HYBRID_ENABLED` | `true` | Enable hybrid search (FTS5 + vector) |
 | `MUNIN_OAUTH_ISSUER_URL` | `http://localhost:3030` | OAuth issuer (set to your public URL) |

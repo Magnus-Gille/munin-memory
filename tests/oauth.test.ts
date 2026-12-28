@@ -528,6 +528,24 @@ describe("Refresh token flow", () => {
     expect(newTokens.refresh_token).not.toBe(tokens.refresh_token);
   });
 
+  // RFC 8707 section 2.2: a token request cannot reach a resource outside the
+  // grant. The grant decides; the token request's value is not recorded (MUNIN-420).
+  it.each([
+    ["the authorized resource", "https://munin.example/", "https://munin.example/"],
+    ["no resource when none was authorized", undefined, undefined],
+  ])("keeps %s when a token request names another one", async (_name, authorized, expected) => {
+    const res = createMockResponse();
+    provider.completeAuthorization(makePending(client.client_id, { resource: authorized }), res as any);
+    const code = new URL(res.redirectedTo!).searchParams.get("code")!;
+    const other = new URL("https://elsewhere.example/mcp");
+
+    const issued = await provider.exchangeAuthorizationCode(client, code, undefined, undefined, other);
+    expect((await provider.verifyAccessToken(issued.access_token)).resource?.href).toBe(expected);
+
+    const refreshed = await provider.exchangeRefreshToken(client, issued.refresh_token!, undefined, other);
+    expect((await provider.verifyAccessToken(refreshed.access_token)).resource?.href).toBe(expected);
+  });
+
   it("old refresh token is revoked after rotation", async () => {
     const res = createMockResponse();
     provider.completeAuthorization(

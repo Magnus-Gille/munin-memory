@@ -1,3 +1,4 @@
+import { describeDoctorFailure, getLastDoctorReport } from "./doctor.js";
 import { getPublicValidationMessage, reportUnexpectedError } from "./internal/public-errors.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -32,6 +33,7 @@ export { fuseHybridResults } from "./internal/hybrid-fusion.js";
 import { withQueryProbeLimit } from "./internal/query-probe.js";
 import {
   writeState,
+  type MutationProvenance,
   patchState,
   type PatchParams,
   type AuditHistoryEntry,
@@ -4773,6 +4775,7 @@ function applyPreparedReviewOperation(
   prepared: Extract<PreparedReviewOperation, { ok: true }>,
   proposal: ReviewProposal,
   sourceConflicts = reviewSourceConflicts(db, ctx, proposal),
+  provenanceFor?: (callerCas: boolean) => MutationProvenance,
 ): ReviewApplyResult {
   const operation = prepared.operation;
   if (sourceConflicts.length > 0) {
@@ -4861,6 +4864,7 @@ function applyPreparedReviewOperation(
 
   const namespace = operation.namespace;
   const key = operation.action === "memory_update_status" ? "status" : operation.key;
+  const provenance = provenanceFor?.(operation.expected_updated_at !== undefined);
   let result;
   try {
     result = operation.action === "memory_write" && operation.supersedes
@@ -4875,7 +4879,7 @@ function applyPreparedReviewOperation(
           operation.expected_updated_at!,
           operation.valid_from ?? nowUTC(),
           operation.valid_until,
-          { classification: prepared.classification },
+          { classification: prepared.classification, provenance },
         )
       : writeState(
           db,
@@ -4891,6 +4895,7 @@ function applyPreparedReviewOperation(
           {
             classification: prepared.classification,
             createIfAbsent: operation.create_if_absent === true,
+            provenance,
           },
         );
   } catch {
@@ -7914,7 +7919,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "memory_health",
     description:
-      "Owner-only, read-only memory-engine health snapshot. Sections: `embedding`, `size`, `retrieval`, `classification`, `maintenance`, `consolidation`, `security_events`; each degrades independently (`section.ok: false`, top-level `partial: true`). Contract: `docs/memory-health.schema.json` (`schema_version: 2`).",
+      "Owner-only, read-only memory-engine health snapshot. Sections: `embedding`, `size`, `retrieval`, `classification`, `maintenance`, `consolidation`, `security_events`, `doctor`; each degrades independently (`section.ok: false`, top-level `partial: true`). See `docs/memory-health.schema.json` (`schema_version: 2`).",
     inputSchema: {
       type: "object" as const,
       properties: {},
@@ -8469,6 +8474,21 @@ function computeEntryInsight(row: {
   };
 }
 
+const DOCTOR_NOT_RUN = { status: "not_run", checked_at: null, semantic: "unavailable", probes: [], failures: [] };
+
+function addDoctorMaintenanceItem(items: MaintenanceItem[], sortKeys: Map<MaintenanceItem, string>): void {
+  const failures = getLastDoctorReport()?.failures ?? [];
+  if (failures.length === 0) return;
+  const more = failures.length > 1 ? ` (${failures.length - 1} more in memory_health)` : "";
+  const item: MaintenanceItem = {
+    namespace: null,
+    issue: "memory_self_test_failed",
+    suggestion: `Memory self-test: ${describeDoctorFailure(failures[0])}${more}`,
+  };
+  sortKeys.set(item, "");
+  items.push(item);
+}
+
 // ---------------------------------------------------------------------------
 // memory_health — injectable section overrides for testing (M2)
 // ---------------------------------------------------------------------------
@@ -8488,6 +8508,7 @@ interface HealthSectionOverrides {
   maintenance?: HealthSectionLoader;
   consolidation?: HealthSectionLoader;
   security_events?: HealthSectionLoader;
+  doctor?: HealthSectionLoader;
 }
 
 let _healthSectionOverrides: HealthSectionOverrides | null = null;
@@ -8515,6 +8536,10 @@ export function registerTools(
   const reviewSessionId = reviewSessionIdOverride === null
     ? undefined
     : reviewSessionIdOverride ?? sessionId ?? randomUUID();
+
+  const writerSessionId = ctx.writerSessionId === undefined ? sessionId : ctx.writerSessionId ?? undefined;
+  const writeProvenance = (callerCas: boolean): MutationProvenance =>
+    ({ callerCas, clientId: ctx.clientId, sessionId: writerSessionId });
 
   // Opt-in token-economy switches (MUNIN-434); defaults list every tool and
   // return full responses. Invalid values are rejected at startup by
@@ -8820,6 +8845,8 @@ export function registerTools(
                   maintenanceSortKey.set(cbItem, "");
                   maintenanceNeeded.push(cbItem);
                 }
+
+                addDoctorMaintenanceItem(maintenanceNeeded, maintenanceSortKey);
 
                 // Block 3: Retrieved-but-unused signal — entries repeatedly shown in search
                 // results with zero follow-through over the rolling window.
@@ -9982,6 +10009,7 @@ export function registerTools(
                       currentApprovalEffect.prepared,
                       currentProposal,
                       currentApprovalEffect.sourceConflicts,
+                      writeProvenance,
                     );
                     if (
                       applied.outcome === "applied"
@@ -10898,6 +10926,7 @@ export function registerTools(
                     {
                       classification,
                       classificationOverride: classification_override,
+                      provenance: writeProvenance(expected_updated_at !== undefined),
                     },
                   ));
                   if ("denied" in guardedPatch) return guardedPatch.denied;
@@ -11090,6 +11119,7 @@ export function registerTools(
                       {
                         classification,
                         classificationOverride: classification_override,
+                        provenance: writeProvenance(true),
                       },
                       correction.validFrom === undefined,
                     )
@@ -11106,6 +11136,7 @@ export function registerTools(
                         classification,
                         classificationOverride: classification_override,
                         createIfAbsent: create_if_absent === true,
+                        provenance: writeProvenance(expected_updated_at !== undefined),
                       },
                     ));
                 if ("denied" in guardedWrite) return guardedWrite.denied;
@@ -11462,6 +11493,9 @@ export function registerTools(
                   {
                     classification,
                     classificationOverride: classification_override,
+                    // The fallback above guards only this handler's own read, so it
+                    // does not count as the caller's compare-and-swap.
+                    provenance: writeProvenance(expected_updated_at !== undefined),
                   },
                 ));
                 if ("denied" in guardedStatus) return guardedStatus.denied;
@@ -13685,6 +13719,11 @@ export function registerTools(
               // not here — security_events is scoped to content-policy events, not access-control telemetry.
               buildSection("security_events", () => {
                 return { ...getSecurityEventCounts(db, isOwner) };
+              });
+
+              // --- Section 8: doctor ---
+              buildSection("doctor", () => {
+                return { ...(getLastDoctorReport() ?? DOCTOR_NOT_RUN) };
               });
 
               return okResult("health", {

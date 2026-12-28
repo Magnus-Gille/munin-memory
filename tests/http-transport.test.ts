@@ -167,6 +167,19 @@ afterEach(() => {
 });
 
 describe("stateless HTTP transport", () => {
+  it("attributes a write to a conversation only when the caller sent a session header (MUNIN-471)", async () => {
+    const write = (id: number, content: string, session?: string) =>
+      callHttpTool(LEGACY_API_KEY, id, "memory_write", { namespace: "documents/http", key: "k", content }, session);
+    await write(1, "one");
+    await write(2, "two", "conversation-a");
+    await write(3, "three", "conversation-a");
+    await write(4, "four", "  ");
+
+    const sessions = db.prepare("SELECT session_id FROM audit_log WHERE namespace = 'documents/http' ORDER BY id").pluck().all();
+    expect(sessions).toEqual([null, expect.stringMatching(/^[0-9a-f]{32}$/), sessions[1], null]);
+    expect(JSON.stringify(sessions)).not.toContain("conversation-a");
+  });
+
   it("handles tools/call without an MCP session header", async () => {
     const initializeResponse = await supertest(app)
       .post("/mcp")
@@ -502,6 +515,20 @@ describe("stateless HTTP transport", () => {
         },
       })
       .expect(401);
+  });
+
+  it("serves RFC 9728 metadata for the origin and for /mcp, and points 401 at the latter", async () => {
+    const host = { Host: "127.0.0.1:3030" };
+    const unauthorized = await supertest(app).post("/mcp").set(host).send({}).expect(401);
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(unauthorized.headers["www-authenticate"])![1];
+    expect(new URL(metadataUrl).pathname).toBe("/.well-known/oauth-protected-resource/mcp");
+
+    const forMcp = await supertest(app).get(new URL(metadataUrl).pathname).set(host).expect(200);
+    const forOrigin = await supertest(app).get("/.well-known/oauth-protected-resource").set(host).expect(200);
+    const origin = new URL(metadataUrl).origin;
+    expect(forMcp.body.resource).toBe(`${origin}/mcp`);
+    expect(forOrigin.body.resource).toBe(`${origin}/`);
+    expect({ ...forMcp.body, resource: null }).toEqual({ ...forOrigin.body, resource: null });
   });
 
   it("returns 405 for GET and DELETE on /mcp", async () => {

@@ -335,7 +335,7 @@ describe("benchmark runner production retrieval parity", () => {
     const anchor = getById(db, anchorId)!;
     const head = [anchor];
     for (let index = 1; index < 50; index += 1) {
-      const id = writeState(db, `projects/noise-${index}`, "status", "unrelated active project", ["active"]).id;
+      const id = writeState(db, `projects/noise-${index}`, "status", "zarquon flimflam 42, an active project", ["active"]).id;
       head.push(getById(db, id)!);
     }
     const tailId = appendLog(db, "notes/tail", "also zarquon-flimflam-42", []).id;

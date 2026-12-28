@@ -1067,11 +1067,11 @@ function makeSimpleEntry(namespace: string, key: string | null, content: string)
  * entries scoring 26 on "tracked status, recently updated" against its -3.
  */
 describe("rerankQueryResults exact-anchor floor (#252)", () => {
-  function noiseEntries(count: number): Entry[] {
+  function noiseEntries(count: number, topic = ""): Entry[] {
     const entries: Entry[] = [];
     for (let i = 0; i < count; i++) {
       // Tracked statuses: the shape that earns the big structural bonuses.
-      writeState(db, `projects/noise-${i}`, "status", `## Phase\nActive work ${i}`, ["active"]);
+      writeState(db, `projects/noise-${i}`, "status", `## Phase\nActive work ${i} ${topic}`, ["active"]);
       const id = (db.prepare("SELECT id FROM entries WHERE namespace=?").get(`projects/noise-${i}`) as { id: string }).id;
       entries.push(getById(db, id)!);
     }
@@ -1107,7 +1107,7 @@ describe("rerankQueryResults exact-anchor floor (#252)", () => {
     appendLog(db, "testing/topic-b", "More deployment planning notes.", []);
     const a = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/topic-a'").get() as { id: string }).id)!;
     const b = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/topic-b'").get() as { id: string }).id)!;
-    const noise = noiseEntries(3);
+    const noise = noiseEntries(3, "deployment planning");
 
     const order = rerankQueryResults(
       [a, noise[0]!, b, noise[1]!, noise[2]!],
@@ -1122,15 +1122,43 @@ describe("rerankQueryResults exact-anchor floor (#252)", () => {
       "projects/noise-2",
     ]);
   });
+
+  it("does not let a tracked status that lacks query terms pass the entry that has them (MUNIN-436)", () => {
+    appendLog(db, "projects/orre", "Beslut: vi valde Postgres som databas för Orre.", []);
+    const decision = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='projects/orre'").get() as { id: string }).id)!;
+    const status = (content: string): Entry => {
+      writeState(db, "projects/orre", "status", content, ["active"]);
+      return getById(db, (db.prepare("SELECT id FROM entries WHERE key='status'").get() as { id: string }).id)!;
+    };
+    const rank = (entry: Entry) => rerankQueryResults(
+      [decision, entry],
+      { query: "Vilken databas valde vi för Orre?", search_recency_weight: 0 } as Parameters<typeof rerankQueryResults>[1],
+      new Set(),
+    ).map((e) => e.entry_type);
+
+    expect(rank(status("Fas: test. Orre väntar på granskning."))).toEqual(["log", "state"]);
+    // One that covers the question as well as the log keeps its full lift.
+    expect(rank(status("Orre: vi valde Postgres som databas, bygget pågår."))).toEqual(["state", "log"]);
+  });
+
+  it("matches query terms in a tracked status without diacritics and inside camelCase, as the FTS index does", () => {
+    appendLog(db, "projects/orre", "atgard noterad", []);
+    writeState(db, "projects/orre", "status", "Åtgärd i Malmö: OAuthTokenCache klar", ["active"]);
+    const all = (db.prepare("SELECT id FROM entries ORDER BY entry_type").pluck().all() as string[]).map((id) => getById(db, id)!);
+    for (const query of ["orre atgard malmo", "orre token cache"]) {
+      const order = rerankQueryResults(all, { query, search_recency_weight: 0 } as Parameters<typeof rerankQueryResults>[1], new Set());
+      expect(order.map((e) => e.entry_type), query).toEqual(["state", "log"]);
+    }
+  });
 });
 
 describe("rerankQueryResults exact-anchor pool (candidates outside the reranked list)", () => {
-  function anchorSetup() {
+  function anchorSetup(statusText = "") {
     appendLog(db, "testing/pool-anchor", "Milestone: the canary token is zarquon-flimflam-42.", []);
     const anchor = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/pool-anchor'").get() as { id: string }).id)!;
     const noise: Entry[] = [];
     for (let i = 0; i < 4; i++) {
-      writeState(db, `projects/pool-noise-${i}`, "status", `## Phase\nActive work ${i}`, ["active"]);
+      writeState(db, `projects/pool-noise-${i}`, "status", `## Phase\nActive work ${i} ${statusText}`, ["active"]);
       noise.push(getById(db, (db.prepare("SELECT id FROM entries WHERE namespace=?").get(`projects/pool-noise-${i}`) as { id: string }).id)!);
     }
     return { anchor, noise };
@@ -1138,7 +1166,7 @@ describe("rerankQueryResults exact-anchor pool (candidates outside the reranked 
   const params = { query: "zarquon-flimflam-42" } as Parameters<typeof rerankQueryResults>[1];
 
   it("does not promote the best entry when a pooled candidate carries every anchor term", () => {
-    const { anchor, noise } = anchorSetup();
+    const { anchor, noise } = anchorSetup("zarquon flimflam 42");
     appendLog(db, "testing/pool-second", "Another note mentioning zarquon-flimflam-42 as well.", []);
     const second = getById(db, (db.prepare("SELECT id FROM entries WHERE namespace='testing/pool-second'").get() as { id: string }).id)!;
 
@@ -1335,7 +1363,8 @@ describe("rerankQueryResults relevance-anchored ordering (#335, #248)", () => {
 
   it("still lets options.anchorPool suppress the exact-anchor promotion", () => {
     const anchor = { ...synth("anchor", "log"), content: "the canary token is zarquon-flimflam-42" } as Entry;
-    const noise = [1, 2, 3, 4].map((n) => synth(`N${n}`, "tracked"));
+    // The words match, so the status keeps its lift, but not the verbatim anchor.
+    const noise = [1, 2, 3, 4].map((n) => ({ ...synth(`N${n}`, "tracked"), content: "zarquon flimflam 42" } as Entry));
     const pooled = { ...synth("pooled", "log"), content: "also zarquon-flimflam-42" } as Entry;
     const params = { query: "zarquon-flimflam-42", search_recency_weight: 0 } as Params;
     // Without a pool the unique anchor is promoted to first.
