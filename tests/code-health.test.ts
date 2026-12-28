@@ -179,7 +179,7 @@ describe("memory_code_health", () => {
       FROM write_receipts WHERE principal_id = ? AND tool_name = 'memory_code_health'
       ORDER BY idempotency_key`).all(producer.principalId) as Array<Record<string, unknown>>;
     expect(receipts).toHaveLength(2);
-    expect(receipts).toEqual(receipts.map((receipt) => expect.objectContaining({
+    expect(receipts).toEqual(receipts.map(() => expect.objectContaining({
       namespace: "", entry_id: "", entry_updated_at: "", classification: "public",
       code_health_record_id: record.record_id,
     })));
@@ -359,7 +359,7 @@ describe("memory_code_health", () => {
 
   it("does not expose another principal's records or high-classification records in counts or pages", () => {
     const publicRecord = sampleRecord();
-    const producerResult = append(publicRecord);
+    expect(append(publicRecord).ok).toBe(true);
     const privateRecord = { ...publicRecord };
     const ownerResult = appendCodeHealthRecord(db, ownerContext(), {
       namespace, idempotency_key: randomUUID(), record: privateRecord,
@@ -372,7 +372,7 @@ describe("memory_code_health", () => {
     const scoped = exportCodeHealthRecords(db, producer, { namespace, limit: 100 });
     expect(scoped).toMatchObject({ ok: true, total_records: 1, complete: true });
     const producerLedger = db.prepare(`SELECT collected_at, expires_at FROM code_health_records
-      WHERE principal_id = ? AND record_id = ?`).get(producer.principalId, publicRecord.record_id);
+      WHERE principal_id = ? AND record_id = ?`).get(producer.principalId, publicRecord.record_id) as { collected_at: string; expires_at: string };
     expect(scoped).toMatchObject({ ok: true, retention: [{ record_id: publicRecord.record_id, ...producerLedger }] });
     if (scoped.ok) expect(scoped.retention).toHaveLength(1);
     const otherProducer = exportCodeHealthRecords(db, producer, {
@@ -485,7 +485,7 @@ describe("memory_code_health", () => {
       .toMatchObject({ namespace: "", entry_id: "", entry_updated_at: "", classification: "public" });
     expect(db.prepare("SELECT 1 FROM entries_fts WHERE entries_fts MATCH ?").get('"ref:record"')).toBeUndefined();
     expect(append(record)).toMatchObject({ ok: false, error: "record_deleted" });
-    expect(pruneCodeHealthRecords(db, new Date(Date.parse(ledger.expires_at) + 1000).toISOString())).toBe(0);
+    expect(pruneCodeHealthRecords(db, new Date(Date.parse(ledger.expires_at as string) + 1000).toISOString())).toBe(0);
     expect(db.prepare("SELECT 1 FROM code_health_records WHERE principal_id = ? AND record_id = ?").get(producer.principalId, record.record_id)).toBeUndefined();
   });
 

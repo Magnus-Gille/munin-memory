@@ -324,7 +324,6 @@ function minimalWorld(id: string): World {
 
 describe("aggregateRuns", () => {
   it("computes should_flip_rate for perturbation and false_flip_rate for stasis", () => {
-    const world = minimalWorld("w1");
     const base = {
       world_id: "w1",
       domain: "engineering",
@@ -848,7 +847,7 @@ describe("Codex review fixes (#187)", () => {
   it("redacts the API key and bearer tokens from persisted HTTP error text", async () => {
     const key = "sk-test-SECRET-123";
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ echoed: `Authorization: Bearer ${key}`, raw: key }, 400));
-    const err = await callModel({ ...base, apiKey: key, fetchImpl, maxRetries: 0 }).catch((e: unknown) => e as Error);
+    const err = await callModel({ ...base, apiKey: key, fetchImpl, maxRetries: 0 }).then(() => { throw new Error("expected a failure"); }, (e: Error) => e);
     expect(err.message).toMatch(/HTTP 400/);
     expect(err.message).not.toContain(key);
     expect(redactSecrets(`Bearer abc.def ${key}`, key)).toBe("Bearer [REDACTED] [REDACTED]");

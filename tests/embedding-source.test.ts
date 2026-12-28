@@ -61,8 +61,7 @@ describe("withPinnedEmbeddingSource", () => {
       revision: REVISION,
     }));
 
-    expect(config.num_hidden_layers).toBe(3);
-    expect(config.hidden_size).toBe(23);
+    expect(config).toMatchObject({ num_hidden_layers: 3, hidden_size: 23 });
     expect(fetch).not.toHaveBeenCalled();
     expect(env.localModelPath).toBe(localRoot);
     expect(readdirSync(cacheDir).sort()).toEqual(["owner"]);
@@ -71,7 +70,7 @@ describe("withPinnedEmbeddingSource", () => {
       local_files_only: true,
       revision: REVISION,
     }));
-    expect(again.num_hidden_layers).toBe(3);
+    expect(again).toMatchObject({ num_hidden_layers: 3 });
     expect(readFileSync(join(localRoot, MODEL_ID, "config.json"), "utf8")).toContain("mutated-old-local");
     expect(fetch).not.toHaveBeenCalled();
   });

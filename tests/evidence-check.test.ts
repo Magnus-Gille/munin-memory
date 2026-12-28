@@ -16,7 +16,7 @@ let artifactDir: string;
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "munin-check-"))); artifactDir = join(dir, "inputs"); output = join(dir, "report.json");
   const metadata = join(dir, "baseline.json"); writeFileSync(metadata, "baseline");
-  deps = { loadContract: async () => ({ manifest: { schema_version: 1, release_tag: RELEASE_TAG, files: [] }, baseline: metadata, asOf: "2026-10-01T00:00:00.000Z", metadataPaths: [metadata] }), fetchArtifacts: vi.fn(async () => { mkdirSync(artifactDir, { recursive: true }); for (const path of ["snapshot.db", "queries.jsonl", "query-vectors.json"]) writeFileSync(join(artifactDir, path), "fixture"); return { release_tag: RELEASE_TAG, source: "downloaded", files: [] }; }), execute: vi.fn(async (_args, env) => {
+  deps = { loadContract: async () => ({ manifest: { schema_version: 1, release_tag: RELEASE_TAG, files: [] }, baseline: metadata, asOf: "2026-10-01T00:00:00.000Z", metadataPaths: [metadata] }), fetchArtifacts: vi.fn(async () => { mkdirSync(artifactDir, { recursive: true }); for (const path of ["snapshot.db", "queries.jsonl", "query-vectors.json"]) writeFileSync(join(artifactDir, path), "fixture"); return { release_tag: RELEASE_TAG, source: "downloaded" as const, files: [] }; }), execute: vi.fn(async (_args, env) => {
     expect(env.MUNIN_SEMANTIC_MAX_DISTANCE).toBeUndefined();
     writeFileSync(output, JSON.stringify({ quality_state: "improved", comparison: { gained_question_ids: ["g1"], lost_question_ids: [] } })); return 0;
   }) };
@@ -175,7 +175,7 @@ it.each(["all-empty turns", "changed offset", "changed source binding", "whitesp
 it("rechecks reviewed annotations after an asynchronous download before evaluating", async () => {
   const labels = writeReviewedGoldTurns();
   const fetch = deps.fetchArtifacts;
-  deps.fetchArtifacts = vi.fn(async (...params) => {
+  deps.fetchArtifacts = vi.fn(async (...params: Parameters<typeof fetch>) => {
     const receipt = await fetch(...params);
     writeFileSync(labels, Buffer.concat([reviewedGoldTurns, Buffer.from("\n")]));
     return receipt;
@@ -441,8 +441,7 @@ it.each(["gain", "loss"] as const)("validates multi-gold %s IDs in expected orde
   };
   expect(await main([...args(), "--message-comparison", "query-message-neighbors-v1", "--message-boundaries", boundaries, "--passage-comparison", "query-passages-v1", "--gold-turns", labels], deps)).toBe(0);
   for (const pair of [report.versus_legacy, report.versus_passages]) {
-    if (direction === "gain") pair.queries[0].gained_ids = retrieved;
-    else pair.queries[0].lost_ids = retrieved;
+    Object.assign(pair.queries[0], direction === "gain" ? { gained_ids: retrieved } : { lost_ids: retrieved });
   }
   output = join(dir, "wrong-gold-delta-order.json");
   expect(await main([...args(), "--message-comparison", "query-message-neighbors-v1", "--message-boundaries", boundaries, "--passage-comparison", "query-passages-v1", "--gold-turns", labels], deps)).toBe(2);
@@ -453,7 +452,7 @@ it("rechecks message-boundary bytes after async artifact retrieval", async () =>
   deps.fetchArtifacts = vi.fn(async () => {
     mkdirSync(artifactDir, { recursive: true }); for (const path of ["snapshot.db", "queries.jsonl", "query-vectors.json"]) writeFileSync(join(artifactDir, path), "fixture");
     writeFileSync(boundaries, Buffer.concat([reviewedMessageBoundaries, Buffer.from("\n")]));
-    return { release_tag: RELEASE_TAG, source: "downloaded", files: [] };
+    return { release_tag: RELEASE_TAG, source: "downloaded" as const, files: [] };
   });
   expect(await main([...args(), "--message-comparison", "query-message-neighbors-v1", "--message-boundaries", boundaries, "--passage-comparison", "query-passages-v1", "--gold-turns", labels], deps)).toBe(2);
   expect(deps.execute).not.toHaveBeenCalled();

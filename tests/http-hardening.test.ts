@@ -8,14 +8,11 @@ import {
   getConsentAuthConfig,
   validateConsentAuthConfig,
   isTrustedConsentRequest,
-  createRateLimiter,
   checkRateLimit,
   extractMethod,
   extractToolName,
-  MAX_BODY_SIZE,
   RATE_LIMIT_MAX,
   RATE_LIMIT_WINDOW_MS,
-  type BodyParseResult,
   type RateLimiterState,
 } from "../src/index.js";
 

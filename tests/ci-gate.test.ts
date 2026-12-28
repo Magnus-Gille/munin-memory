@@ -205,7 +205,7 @@ describe("validateBaseline", () => {
 
   it("rejects a non-finite metric", () => {
     const b = validBaseline();
-    (b.overall as Record<string, unknown>).recallAt5 = Number.NaN;
+    b.overall.recallAt5 = Number.NaN;
     expect(() => validateBaseline(b)).toThrow(/recallAt5/);
   });
 

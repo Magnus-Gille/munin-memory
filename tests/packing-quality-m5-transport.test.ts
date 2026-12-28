@@ -81,7 +81,7 @@ describe("configured private M5 transport", () => {
     expect(response.usage).toEqual({ prompt_tokens: 17, completion_tokens: 3 });
     expect(response.usage).not.toHaveProperty("reasoning_tokens");
     expect(response).not.toHaveProperty("reasoning");
-    expect(response.gateway_metadata).toEqual(raw);
+    expect(response).toHaveProperty("gateway_metadata", raw);
   });
   it("omits structured decoding for reader calls and leaves the reader response unchanged", async () => {
     const raw = good();

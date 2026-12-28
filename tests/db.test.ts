@@ -725,7 +725,7 @@ describe("writeState + readState", () => {
 describe("getById", () => {
   it("retrieves state entry by ID", () => {
     const { id } = writeState(db, "projects/test", "status", "content", []);
-    const entry = getById(db, id);
+    const entry = getById(db, id!);
     expect(entry).not.toBeNull();
     expect(entry!.id).toBe(id);
     expect(entry!.content).toBe("content");
@@ -789,7 +789,7 @@ describe("commitment revision identity (#253)", () => {
   it("treats a reworded next step as the same commitment, not a completion plus a twin", () => {
     const { id } = writeState(db, "projects/test", "status", "## Next Steps\n- placeholder", ["active"]);
 
-    syncCommitmentsForEntry(db, id, [
+    syncCommitmentsForEntry(db, id!, [
       trackedStep("Produce the privacy-safe dogfood/TCO case study (#222)"),
     ]);
     const before = listCommitments(db, { namespace: "projects/test" });
@@ -797,7 +797,7 @@ describe("commitment revision identity (#253)", () => {
     const originalId = before[0].id;
 
     // Same work item, reworded — exactly what happens when a status is edited.
-    syncCommitmentsForEntry(db, id, [
+    syncCommitmentsForEntry(db, id!, [
       trackedStep("Produce the privacy-safe dogfood and TCO case study (#222), including restore evidence"),
     ]);
 
@@ -814,14 +814,14 @@ describe("commitment revision identity (#253)", () => {
   it("does not reopen a completed canonical step when similar work appears later", () => {
     const { id } = writeState(db, "projects/test", "status", "## Next Steps\n- placeholder", ["active"]);
 
-    syncCommitmentsForEntry(db, id, [trackedStep("Publish the restore report (#222)")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Publish the restore report (#222)")]);
     const originalId = listCommitments(db, { namespace: "projects/test" })[0].id;
 
-    syncCommitmentsForEntry(db, id, []);
+    syncCommitmentsForEntry(db, id!, []);
     expect(listCommitments(db, { namespace: "projects/test" }))
       .toContainEqual(expect.objectContaining({ id: originalId, status: "done" }));
 
-    syncCommitmentsForEntry(db, id, [trackedStep("Publish the revised restore report (#222)")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Publish the revised restore report (#222)")]);
     const after = listCommitments(db, { namespace: "projects/test" });
     expect(after).toHaveLength(2);
     expect(after).toContainEqual(expect.objectContaining({ id: originalId, status: "done" }));
@@ -834,8 +834,8 @@ describe("commitment revision identity (#253)", () => {
   it("still resolves a next step that genuinely disappears", () => {
     const { id } = writeState(db, "projects/gone", "status", "## Next Steps\n- placeholder", ["active"]);
 
-    syncCommitmentsForEntry(db, id, [trackedStep("Ship the release notes")]);
-    syncCommitmentsForEntry(db, id, [trackedStep("Investigate an entirely unrelated telemetry regression")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Ship the release notes")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Investigate an entirely unrelated telemetry regression")]);
 
     const rows = listCommitments(db, { namespace: "projects/gone" });
     const shipped = rows.find((row) => row.text === "Ship the release notes");
@@ -847,8 +847,8 @@ describe("commitment revision identity (#253)", () => {
   it("never reports one commitment as both open and recently resolved", () => {
     const { id } = writeState(db, "projects/dual", "status", "## Next Steps\n- placeholder", ["active"]);
 
-    syncCommitmentsForEntry(db, id, [trackedStep("Run the second-principal household onboarding pilot (#5)")]);
-    syncCommitmentsForEntry(db, id, [trackedStep("Run the real second-principal household pilot (#5)")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Run the second-principal household onboarding pilot (#5)")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Run the real second-principal household pilot (#5)")]);
 
     const rows = listCommitments(db, { namespace: "projects/dual" });
     const open = rows.filter((row) => row.status === "open");
@@ -859,8 +859,8 @@ describe("commitment revision identity (#253)", () => {
 
   it("does not conflate distinct sequential steps that share an issue reference", () => {
     const { id } = writeState(db, "projects/shared-issue", "status", "## Next Steps\n- placeholder", ["active"]);
-    syncCommitmentsForEntry(db, id, [trackedStep("Write the incident recovery runbook for #222")]);
-    syncCommitmentsForEntry(db, id, [trackedStep("Run the production restore exercise for #222")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Write the incident recovery runbook for #222")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Run the production restore exercise for #222")]);
 
     const rows = listCommitments(db, { namespace: "projects/shared-issue" });
     expect(rows.find((row) => row.text.includes("recovery runbook"))?.status).toBe("done");
@@ -870,11 +870,11 @@ describe("commitment revision identity (#253)", () => {
 
   it("leaves ambiguous multiple rewording candidates unpaired instead of guessing", () => {
     const { id } = writeState(db, "projects/ambiguous", "status", "## Next Steps\n- placeholder", ["active"]);
-    syncCommitmentsForEntry(db, id, [
+    syncCommitmentsForEntry(db, id!, [
       trackedStep("Draft the migration plan for the platform"),
       trackedStep("Draft the migration plan for the database"),
     ]);
-    syncCommitmentsForEntry(db, id, [trackedStep("Draft the migration plan for the service")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Draft the migration plan for the service")]);
 
     const rows = listCommitments(db, { namespace: "projects/ambiguous" });
     expect(rows.filter((row) => row.status === "done")).toHaveLength(2);
@@ -884,8 +884,8 @@ describe("commitment revision identity (#253)", () => {
 
   it("does not pair steps with different nonempty issue-reference sets", () => {
     const { id } = writeState(db, "projects/different-issues", "status", "## Next Steps\n- placeholder", ["active"]);
-    syncCommitmentsForEntry(db, id, [trackedStep("Draft the recovery plan for #222")]);
-    syncCommitmentsForEntry(db, id, [trackedStep("Draft the recovery plan for #223")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Draft the recovery plan for #222")]);
+    syncCommitmentsForEntry(db, id!, [trackedStep("Draft the recovery plan for #223")]);
 
     const rows = listCommitments(db, { namespace: "projects/different-issues" });
     expect(rows.filter((row) => row.status === "done")).toHaveLength(1);
@@ -1280,7 +1280,7 @@ describe("commitment classification lifecycle", () => {
       undefined,
       { classification: "client-confidential" },
     );
-    syncCommitmentsForEntry(db, source.id, [{
+    syncCommitmentsForEntry(db, source.id!, [{
       sourceType: "explicit_commitment",
       fingerprint: "superseded-commitment",
       text: "Original confidential obligation",
@@ -1290,12 +1290,12 @@ describe("commitment classification lifecycle", () => {
 
     db.prepare("UPDATE entries SET classification = ? WHERE id = ?")
       .run("internal", source.id);
-    const current = getById(db, source.id)!;
+    const current = getById(db, source.id!)!;
     expect(supersedeState(
       db,
       namespace,
       "status",
-      source.id,
+      source.id!,
       "Replacement status",
       [],
       "default",
@@ -3035,10 +3035,10 @@ describe.skipIf(!vecAvailableForDbTest)(
       const { id: bId1 } = writeState(db, "test/mixed", "b1", "entry from model B first", []);
       const { id: bId2 } = writeState(db, "test/mixed", "b2", "entry from model B second", []);
 
-      storeEmbedding(db, aId1, embeddingToBuffer(makeTestEmbedding(1)), "modelA");
-      storeEmbedding(db, aId2, embeddingToBuffer(makeTestEmbedding(2)), "modelA");
-      storeEmbedding(db, bId1, embeddingToBuffer(makeTestEmbedding(3)), "modelB");
-      storeEmbedding(db, bId2, embeddingToBuffer(makeTestEmbedding(4)), "modelB");
+      storeEmbedding(db, aId1!, embeddingToBuffer(makeTestEmbedding(1)), "modelA");
+      storeEmbedding(db, aId2!, embeddingToBuffer(makeTestEmbedding(2)), "modelA");
+      storeEmbedding(db, bId1!, embeddingToBuffer(makeTestEmbedding(3)), "modelB");
+      storeEmbedding(db, bId2!, embeddingToBuffer(makeTestEmbedding(4)), "modelB");
 
       // Query "in modelB space" with queryEmbeddingModel='modelB'.
       // Only modelB entries must be returned; modelA entries MUST be dropped.
@@ -3063,8 +3063,8 @@ describe.skipIf(!vecAvailableForDbTest)(
       const { id: childId } = writeState(db, "test/tree/sub", "child", "subtree child", []);
       const { id: otherId } = writeState(db, "test/elsewhere", "other", "other branch", []);
 
-      storeEmbedding(db, childId, embeddingToBuffer(makeTestEmbedding(7)), "activeModel");
-      storeEmbedding(db, otherId, embeddingToBuffer(makeTestEmbedding(8)), "activeModel");
+      storeEmbedding(db, childId!, embeddingToBuffer(makeTestEmbedding(7)), "activeModel");
+      storeEmbedding(db, otherId!, embeddingToBuffer(makeTestEmbedding(8)), "activeModel");
 
       const results = queryEntriesSemanticScored(db, {
         queryEmbedding: embeddingToBuffer(makeTestEmbedding(7)),
@@ -3082,8 +3082,8 @@ describe.skipIf(!vecAvailableForDbTest)(
       const { id: aId } = writeState(db, "test/compat", "a", "entry from model A", []);
       const { id: bId } = writeState(db, "test/compat", "b", "entry from model B", []);
 
-      storeEmbedding(db, aId, embeddingToBuffer(makeTestEmbedding(1)), "modelA");
-      storeEmbedding(db, bId, embeddingToBuffer(makeTestEmbedding(2)), "modelB");
+      storeEmbedding(db, aId!, embeddingToBuffer(makeTestEmbedding(1)), "modelA");
+      storeEmbedding(db, bId!, embeddingToBuffer(makeTestEmbedding(2)), "modelB");
 
       const queryEmb = embeddingToBuffer(makeTestEmbedding(1));
       const results = queryEntriesSemanticScored(db, {
@@ -3750,16 +3750,22 @@ describe("getLastSynthesisAt / getAvgConsolidationLatencyMs", () => {
     upsertConsolidationMetadata(db, {
       namespace: "projects/a",
       last_consolidated_at: "2026-06-01T10:00:00.000Z",
+      last_log_id: null,
+      last_log_created_at: null,
       synthesis_model: "m",
+      synthesis_token_count: null,
       run_duration_ms: 100,
-      drain_in_progress: false,
+      drain_in_progress: 0,
     });
     upsertConsolidationMetadata(db, {
       namespace: "projects/b",
       last_consolidated_at: "2026-06-03T10:00:00.000Z",
+      last_log_id: null,
+      last_log_created_at: null,
       synthesis_model: "m",
+      synthesis_token_count: null,
       run_duration_ms: 300,
-      drain_in_progress: false,
+      drain_in_progress: 0,
     });
     expect(getLastSynthesisAt(db, true)).toBe("2026-06-03T10:00:00.000Z");
   });
@@ -3768,24 +3774,33 @@ describe("getLastSynthesisAt / getAvgConsolidationLatencyMs", () => {
     upsertConsolidationMetadata(db, {
       namespace: "projects/a",
       last_consolidated_at: "2026-06-01T10:00:00.000Z",
+      last_log_id: null,
+      last_log_created_at: null,
       synthesis_model: "m",
+      synthesis_token_count: null,
       run_duration_ms: 100,
-      drain_in_progress: false,
+      drain_in_progress: 0,
     });
     upsertConsolidationMetadata(db, {
       namespace: "projects/b",
       last_consolidated_at: "2026-06-02T10:00:00.000Z",
+      last_log_id: null,
+      last_log_created_at: null,
       synthesis_model: "m",
+      synthesis_token_count: null,
       run_duration_ms: 201,
-      drain_in_progress: false,
+      drain_in_progress: 0,
     });
     // null run_duration_ms must be excluded from the average
     upsertConsolidationMetadata(db, {
       namespace: "projects/c",
       last_consolidated_at: "2026-06-03T10:00:00.000Z",
+      last_log_id: null,
+      last_log_created_at: null,
       synthesis_model: "m",
+      synthesis_token_count: null,
       run_duration_ms: null,
-      drain_in_progress: false,
+      drain_in_progress: 0,
     });
     expect(getAvgConsolidationLatencyMs(db, true)).toBe(151); // round((100+201)/2) = round(150.5)
   });
@@ -3808,7 +3823,7 @@ describe("retrieval aggregates (#255)", () => {
       sessionId: "s-rate",
       toolName: "memory_query",
       queryText: "rate probe",
-      resultIds: [a, b, c],
+      resultIds: [a!, b!, c!],
       resultNamespaces: ["projects/rate", "projects/rate", "projects/rate"],
       resultRanks: [1, 2, 3],
     });

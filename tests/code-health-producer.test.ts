@@ -68,7 +68,7 @@ describe("code health producer", () => {
       ciRun(3, [], { first: { status: "completed", conclusion: "cancelled", jobs: [] } }),
       ciRun(4, allJobs("success"), { digest: "older" }),
     ]);
-    expect(payload.runs.map((run: { overall_conclusion: string }) => run.overall_conclusion)).toEqual(["success", "failure", "cancelled"]);
+    expect(payload.runs.map((run) => run.overall_conclusion)).toEqual(["success", "failure", "cancelled"]);
     expect(payload.expected_run_count).toBe(3);
     expect(excluded).toEqual(["ref:gha-run-4-attempt-1"]);
     expect(() => ci([ciRun(5, [...allJobs("success"), { name: "new-job", conclusion: "success" }])])).toThrow("new-job");
@@ -90,12 +90,13 @@ describe("code health producer", () => {
         coverage: { error: new Error("no summary") },
       },
     });
-    const { metrics } = files["snapshots/repository.json"];
+    const bundle = files as Record<string, any>;
+    const { metrics } = bundle["snapshots/repository.json"];
     expect(metrics.coverage).toMatchObject({ status: "failed", reason: "producer-error", payload: null });
     expect(metrics.confirmed_regressions).toMatchObject({ status: "unknown", reason: "not-collected" });
     expect(metrics.ci_first_attempt.source).toMatchObject({ run_ref: "ref:github-run-7-attempt-2", attempt: 2 });
 
-    const refs: Record<string, { kind: string; path?: string }> = files["evidence-index.json"].refs;
+    const refs: Record<string, { kind: string; path?: string }> = bundle["evidence-index.json"].refs;
     const used = JSON.stringify(metrics).match(/ref:[a-z0-9-]+/g) ?? [];
     expect(used).toContain(jobRef("test (22)"));
     expect(new Set(used)).toEqual(new Set(Object.keys(refs)));

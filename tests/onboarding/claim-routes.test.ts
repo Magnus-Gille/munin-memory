@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { existsSync, unlinkSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express from "express";
@@ -108,13 +108,21 @@ describe("POST /setup/claim", () => {
   it("succeeds with correct claim code", async () => {
     ds.save(makeState());
     const app = makeClaimApp();
+    const timers = vi.spyOn(globalThis, "setTimeout");
     const res = await request(app)
       .post("/setup/claim")
       .send(`claimCode=${CLAIM_CODE}`);
+    const restart = timers.mock.calls.find(([, delay]) => delay === 60_000)?.[0];
+    timers.mockRestore();
 
     expect(res.status).toBe(200);
     expect(res.text).toContain("Setup Complete");
     expect(res.text).toContain("API Key");
+
+    // The restart waits until the user has had time to copy the key.
+    expect(transitionCalled).toBe(false);
+    restart!();
+    expect(transitionCalled).toBe(true);
 
     // State should be CLAIMED
     const state = ds.load();

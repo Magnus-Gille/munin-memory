@@ -12,7 +12,10 @@ import { prepareGoldTurns, prepareGoldTurnsCli, validateGoldTurns, type GoldTurn
 const realTmpdir = () => realpathSync(tmpdir());
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const shaBytes = (value: Buffer) => createHash("sha256").update(value).digest("hex");
-const query = { id: "longmemeval-s-q1", expected_ids: [makeSyntheticEntryId("s", "q1", "session_1")] };
+const query = {
+  id: "longmemeval-s-q1", query: "q", source: "derived" as const, category: "evidence", search_mode: "hybrid" as const,
+  expected_ids: [makeSyntheticEntryId("s", "q1", "session_1")],
+};
 const messages = [
   { role: "user", content: "  What is 東京?\nPlease tell me.  ", has_answer: true },
   { role: "assistant", content: "  It is a city.\n  ", has_answer: false },

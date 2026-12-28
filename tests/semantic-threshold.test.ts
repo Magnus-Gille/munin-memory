@@ -97,7 +97,7 @@ function seedEntry(namespace: string, key: string, content: string, seed: number
   const { id } = writeState(db, namespace, key, content, tags);
   const identity = getActiveEmbeddingIdentity();
   if (identity === null) throw new Error("Test extractor must have an active embedding identity");
-  storeEmbedding(db, id, embeddingToBuffer(makeEmbedding(seed)), getActiveEmbeddingModel(), identity);
+  storeEmbedding(db, id!, embeddingToBuffer(makeEmbedding(seed)), getActiveEmbeddingModel(), identity);
   db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id = ?").run(id);
   return id;
 }
@@ -131,9 +131,9 @@ describe("filterIdsMatchingFts (#77 anchor existence check)", () => {
     const { id: catId } = writeState(db, "animals/cat", "info", "all about the cat", []);
     const { id: dogId } = writeState(db, "animals/dog", "info", "all about the dog", []);
 
-    const matches = filterIdsMatchingFts(db, "cat", [catId, dogId]);
-    expect(matches.has(catId)).toBe(true);
-    expect(matches.has(dogId)).toBe(false);
+    const matches = filterIdsMatchingFts(db, "cat", [catId!, dogId!]);
+    expect(matches.has(catId!)).toBe(true);
+    expect(matches.has(dogId!)).toBe(false);
   });
 
   it("returns an empty set for an empty id list", () => {
@@ -242,12 +242,12 @@ describe("memory_query require_lexical_match + semantic-only warning (#77)", () 
     const ids: string[] = [];
     for (let i = 0; i < 30; i++) {
       const { id } = writeState(db, `bulk/cat-${i}`, "info", `cat cat cat cats cats ${i}`, []);
-      ids.push(id);
+      ids.push(id!);
     }
     const { id: sparseId } = writeState(db, "animals/sparse", "info", "a special cat here", []);
-    ids.push(sparseId);
+    ids.push(sparseId!);
 
     const anchored = filterIdsMatchingFts(db, "cat", ids);
-    expect(anchored.has(sparseId)).toBe(true);
+    expect(anchored.has(sparseId!)).toBe(true);
   });
 });

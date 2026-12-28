@@ -305,12 +305,6 @@ describe("memory_insights tool", () => {
 
   it("returns insights after retrieval events", async () => {
     writeState(db, "projects/insights-target", "status", "insights target project", ["active"]);
-    const entry = db
-      .prepare(
-        "SELECT id FROM entries WHERE namespace = 'projects/insights-target' AND key = 'status'",
-      )
-      .get() as { id: string };
-
     // Log 5 retrieval events for this entry (exceeds default min_impressions of 3)
     for (let i = 0; i < 5; i++) {
       const sid = `session-insights-${i}`;

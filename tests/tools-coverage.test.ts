@@ -867,9 +867,9 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
     const wrong = writeState(db, namespace, "wrong", "synthetic wrong identity", []).id;
     const legacy = writeState(db, namespace, "legacy", "synthetic legacy identity", []).id;
     const compatible = writeState(db, namespace, "compatible", "synthetic compatible identity", []).id;
-    storeEmbedding(db, wrong, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), wrongIdentity);
-    storeEmbedding(db, legacy, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel());
-    storeEmbedding(db, compatible, embeddingToBuffer(makeEmbedding(2)), getActiveEmbeddingModel(), activeIdentity);
+    storeEmbedding(db, wrong!, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), wrongIdentity);
+    storeEmbedding(db, legacy!, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel());
+    storeEmbedding(db, compatible!, embeddingToBuffer(makeEmbedding(2)), getActiveEmbeddingModel(), activeIdentity);
 
     const semantic = parseToolResponse(await callTool("memory_query", {
       query: "cat",
@@ -995,7 +995,7 @@ describe.skipIf(!vecAvailable)("memory_query semantic and hybrid paths", () => {
     for (let i = 0; i < 300; i++) {
       writeState(db, `projects/fusion-lex/item-${String(i).padStart(3, "0")}`, "status", `cat lexical only ${i}`, ["active"]);
       const sem = writeState(db, `projects/fusion-sem/item-${String(i).padStart(3, "0")}`, "status", `nearest neighbour ${i}`, ["active"]);
-      storeEmbedding(db, sem.id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
+      storeEmbedding(db, sem.id!, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), activeEmbeddingIdentity());
     }
 
     const pages: ToolResponse[] = [];

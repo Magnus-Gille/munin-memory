@@ -64,8 +64,8 @@ function seedEmbedded(
   const id = writeState(db, namespace, key, content, [], "test", undefined, validUntil).id;
   const identity = getActiveEmbeddingIdentity();
   if (identity === null) throw new Error("Test extractor must have an active embedding identity");
-  storeEmbedding(db, id, embeddingToBuffer(makeEmbedding(seed)), getActiveEmbeddingModel(), identity);
-  return id;
+  storeEmbedding(db, id!, embeddingToBuffer(makeEmbedding(seed)), getActiveEmbeddingModel(), identity);
+  return id!;
 }
 
 describe("benchmark runner production retrieval parity", () => {
@@ -116,7 +116,7 @@ describe("benchmark runner production retrieval parity", () => {
       source: "manual",
       category: "temporal",
       search_mode: "lexical",
-      expected_ids: [liveId],
+      expected_ids: [liveId!],
     };
     const report = await runBenchmark(join(tempDir, "snapshot.db"), [query], {
       runnerMode: "production_ranker",
@@ -129,7 +129,7 @@ describe("benchmark runner production retrieval parity", () => {
   it("production mode fetches beyond the public ten-result limit for lexical and hybrid legs", async () => {
     const lexicalIds: string[] = [];
     for (let index = 0; index < 60; index += 1) {
-      lexicalIds.push(writeState(db, `bulk/${index}`, "status", "overfetch parity token", []).id);
+      lexicalIds.push(writeState(db, `bulk/${index}`, "status", "overfetch parity token", []).id!);
     }
 
     const raw = await executeWithRunnerMode(db, "overfetch parity token", "lexical", 10, "raw");
@@ -149,8 +149,8 @@ describe("benchmark runner production retrieval parity", () => {
       const id = writeState(db, `hybrid/${index}`, "status", "hybrid overfetch parity token", []).id;
       const identity = getActiveEmbeddingIdentity();
       if (identity === null) throw new Error("Test extractor must have an active embedding identity");
-      storeEmbedding(db, id, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), identity);
-      hybridIds.push(id);
+      storeEmbedding(db, id!, embeddingToBuffer(makeEmbedding(1)), getActiveEmbeddingModel(), identity);
+      hybridIds.push(id!);
     }
     const provider = () => makeEmbedding(1);
     const hybrid = executeQuery(
@@ -292,7 +292,7 @@ describe("benchmark runner production retrieval parity", () => {
         "plain retrieval candidate",
         [],
       ).id;
-      plainIds.push(id);
+      plainIds.push(id!);
       plainEntries.push(db.prepare("SELECT * FROM entries WHERE id = ?").get(id) as Entry);
     }
 
@@ -306,7 +306,7 @@ describe("benchmark runner production retrieval parity", () => {
         "tracked retrieval candidate",
         ["active"],
       ).id;
-      tailIds.push(id);
+      tailIds.push(id!);
       tailEntries.push(db.prepare("SELECT * FROM entries WHERE id = ?").get(id) as Entry);
     }
 
@@ -336,7 +336,7 @@ describe("benchmark runner production retrieval parity", () => {
     const head = [anchor];
     for (let index = 1; index < 50; index += 1) {
       const id = writeState(db, `projects/noise-${index}`, "status", "zarquon flimflam 42, an active project", ["active"]).id;
-      head.push(getById(db, id)!);
+      head.push(getById(db, id!)!);
     }
     const tailId = appendLog(db, "notes/tail", "also zarquon-flimflam-42", []).id;
     const tail = getById(db, tailId)!;

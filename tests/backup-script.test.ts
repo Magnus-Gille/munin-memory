@@ -20,7 +20,7 @@ const outsideFixture = join(TEST_STORAGE.dir, "outside-volume");
 const scratchDirs: string[] = [];
 
 function scriptEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env, MUNIN_NAS_BACKUP_STATUS_BIN: "true" };
+  const env: NodeJS.ProcessEnv = { ...process.env, MUNIN_NAS_BACKUP_STATUS_BIN: "true" };
   // Failure-path fixtures must never publish to an operator's real dashboard.
   // Tests of reporting explicitly supply their own helper or synthetic values.
   delete env.HEIMDALL_HUB_URL;
@@ -111,7 +111,7 @@ describe("backup destination safety", () => {
     vi.stubEnv("HEIMDALL_HUB_URL", "https://heimdall.example.invalid/status");
     vi.stubEnv("HEIMDALL_FLEET_TOKEN", "synthetic-test-token");
     vi.stubEnv("MUNIN_NAS_BACKUP_STATUS_BIN", fakeCurl);
-    const env = { ...scriptEnv(), PATH: `${binDir}:${process.env.PATH ?? ""}` };
+    const env: NodeJS.ProcessEnv = { ...scriptEnv(), PATH: `${binDir}:${process.env.PATH ?? ""}` };
     const backup = spawnSync("bash", [backupScript], { env: { ...env, MUNIN_BACKUP_MODE: "invalid" }, encoding: "utf8" });
     const status = spawnSync("bash", [statusScript, "fail"], { env, encoding: "utf8" });
     expect(backup.status).toBe(64);
@@ -123,7 +123,7 @@ describe("backup destination safety", () => {
   });
 
   it("fails closed before snapshotting when no destination is explicitly configured", () => {
-    const env = { ...scriptEnv(), HOME: testPath("home") };
+    const env: NodeJS.ProcessEnv = { ...scriptEnv(), HOME: testPath("home") };
     delete env.MUNIN_BACKUP_DIR;
 
     const result = spawnSync("bash", [backupScript], { env, encoding: "utf8" });
@@ -133,7 +133,7 @@ describe("backup destination safety", () => {
   });
 
   it("fails closed when no mount root is explicitly configured", () => {
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...scriptEnv(),
       HOME: testPath("home"),
       MUNIN_BACKUP_DIR: testPath("mount/munin-memory"),
@@ -147,7 +147,7 @@ describe("backup destination safety", () => {
   });
 
   it("fails before snapshotting when the configured mount is not active", () => {
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...scriptEnv(),
       HOME: testPath("home"),
       MUNIN_BACKUP_DIR: join(mountFixture, "munin-memory"),
@@ -162,7 +162,7 @@ describe("backup destination safety", () => {
   });
 
   it("rejects a destination outside the configured mount root", () => {
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...scriptEnv(),
       HOME: testPath("home"),
       MUNIN_BACKUP_DIR: join(outsideFixture, "munin-memory"),
@@ -177,7 +177,7 @@ describe("backup destination safety", () => {
   });
 
   it("rejects the system root as a backup mount", () => {
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...scriptEnv(),
       HOME: testPath("home"),
       MUNIN_BACKUP_DIR: testPath("munin-memory"),
@@ -192,7 +192,7 @@ describe("backup destination safety", () => {
   });
 
   it("requires the destination to be a strict child of the mount root", () => {
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...scriptEnv(),
       HOME: testPath("home"),
       MUNIN_BACKUP_DIR: "/tmp",
@@ -385,7 +385,7 @@ done
     mkdirSync(binDir, { recursive: true });
     writeExecutable(join(binDir, "curl"), `#!/bin/bash\ntouch "${marker}"\nexit 7\n`);
 
-    const missingEnv = {
+    const missingEnv: NodeJS.ProcessEnv = {
       ...scriptEnv(),
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
     };

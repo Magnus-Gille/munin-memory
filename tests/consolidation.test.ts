@@ -62,7 +62,9 @@ function makeEntry(overrides: Partial<Entry> = {}): Entry {
     owner_principal_id: null,
     created_at: "2026-01-01T10:00:00.000Z",
     updated_at: "2026-01-01T10:00:00.000Z",
+    valid_from: "2026-01-01T10:00:00.000Z",
     valid_until: null,
+    is_current: 1,
     classification: "internal",
     embedding_status: "pending",
     embedding_model: null,
@@ -333,7 +335,7 @@ describe("strict manual consolidation grounding (#270)", () => {
         claims: [{ text: "The team has a hard deadline", source_log_ids: [log.id] }],
         tags: ["active"], cross_references: [],
       }) } }],
-      usage: { completion_tokens: 12 },
+      usage: { prompt_tokens: 1, completion_tokens: 12 },
     };
     const result = await previewConsolidationNamespace(db, "projects/aurora", async () => invented);
     expect(result.error).toMatch(/grounding_rejected/);
@@ -583,7 +585,7 @@ describe("consolidateNamespace", () => {
           context: "Derived from mixed-class sources", confidence: 0.8,
         }],
       }) } }],
-      usage: { completion_tokens: 10 },
+      usage: { prompt_tokens: 1, completion_tokens: 10 },
     };
     const model = vi.fn<(prompt: string) => Promise<ChatCompletionResponse>>().mockResolvedValue(response);
 
@@ -634,6 +636,7 @@ describe("consolidateNamespace", () => {
             namespace, last_consolidated_at: "2026-01-01T00:00:00.000Z", last_log_id: logs[0].id,
             last_log_created_at: logs[0].timestamp, synthesis_model: "test", synthesis_token_count: null,
             run_duration_ms: null,
+            drain_in_progress: 0,
           });
           break;
       }
@@ -661,7 +664,7 @@ describe("consolidateNamespace", () => {
         status_content: "ignored", tags: [], cross_references: [],
         claims: [{ text: "The launch is scheduled for Friday.", source_log_ids: [source.id] }],
       }) } }],
-      usage: { completion_tokens: 1 },
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
     const preview = await previewConsolidationNamespace(db, namespace, async () => response);
     expect(preview.error).toBeUndefined();
@@ -683,7 +686,7 @@ describe("consolidateNamespace", () => {
         status_content: "ignored", tags: [], cross_references: [],
         claims: [{ text: "The launch is scheduled for Friday.", source_log_ids: [source.id] }],
       }) } }],
-      usage: { completion_tokens: 1 },
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
     const preview = await previewConsolidationNamespace(db, namespace, async () => response);
     db.prepare("UPDATE entries SET classification = ? WHERE id = ?").run("client-confidential", source.id);
@@ -704,7 +707,7 @@ describe("consolidateNamespace", () => {
         status_content: "ignored", tags: ["classification:public"], cross_references: [],
         claims: [{ text: "The launch is scheduled for Friday.", source_log_ids: [source.id] }],
       }) } }],
-      usage: { completion_tokens: 1 },
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
     const preview = await previewConsolidationNamespace(db, namespace, async () => response);
     const persisted = persistGroundedPreview(
@@ -969,6 +972,7 @@ describe("consolidateNamespace", () => {
       synthesis_model: "claude-haiku-3-5",
       synthesis_token_count: null,
       run_duration_ms: null,
+      drain_in_progress: 0,
     });
 
     const r3 = appendLog(db, "projects/delta", "New log 1", []);
@@ -1560,7 +1564,7 @@ describe("startConsolidationWorker — OpenRouter key health check (#168)", () =
 
     startConsolidationWorker(db);
     await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled());
-    const logged = errorSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+    const logged = errorSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
     expect(logged).toContain("health check FAILED");
     expect(logged).toContain("openrouter.ai/settings/keys");
     expect(logged).not.toContain(secret);
@@ -1574,15 +1578,13 @@ describe("startConsolidationWorker — OpenRouter key health check (#168)", () =
     startConsolidationWorker(db);
     await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled());
     // No throw escaped startConsolidationWorker; the error path logged instead.
-    expect(errorSpy.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("health check FAILED");
+    expect(errorSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n")).toContain("health check FAILED");
   });
 });
 
 // ─── Circuit breaker ─────────────────────────────────────────────────────────
 
 describe("circuit breaker", () => {
-  const failingCallApi = vi.fn().mockRejectedValue(new Error("API error"));
-
   it("trips after maxFailures consecutive failures in processConsolidationBatch", async () => {
     const failCount = _consolidationConfig.maxFailures;
 
@@ -1595,16 +1597,16 @@ describe("circuit breaker", () => {
     _setApiKey("test-key");
     _setWorkerDb(db);
 
-    await processConsolidationBatch();
-
-    // Circuit breaker should have tripped — batch processor stops after maxFailures
-    // Note: processConsolidationBatch uses the internal callOpenRouter, not our mock,
-    // but since apiKey is a fake key, the fetch will fail. However the circuit breaker
-    // counts errors from consolidateNamespace results. Let's verify via isConsolidationAvailable.
-    // Actually, the internal calls will fail with fetch errors, which trigger the breaker.
-
-    _setApiKey(null);
-    _setWorkerDb(null);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("API error")));
+    try {
+      await processConsolidationBatch();
+      expect(getConsolidationHealth()).toMatchObject({ failures: failCount, circuit_breaker_tripped: true });
+      expect(isConsolidationAvailable()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      _setApiKey(null);
+      _setWorkerDb(null);
+    }
   });
 
   it("resets failure count on successful consolidation via callApi param", async () => {

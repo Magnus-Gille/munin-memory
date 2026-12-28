@@ -46,7 +46,7 @@ function mockExecSuccess(stdout: string) {
 function mockExecError(message: string) {
   (execFile as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(
     (_cmd: string, _args: string[], _opts: unknown, cb: ExecFileCallback) => {
-      cb(Object.assign(new Error(message), { code: 1 }));
+      cb(Object.assign(new Error(message), { code: 1 }) as unknown as NodeJS.ErrnoException);
     },
   );
 }

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { unlinkSync, existsSync } from "node:fs";
 import express from "express";
-import type { Request, Response, NextFunction } from "express";
+import type { Request, Response } from "express";
 import supertest from "supertest";
 import Database from "better-sqlite3";
 import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";

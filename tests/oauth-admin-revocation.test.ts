@@ -340,17 +340,14 @@ describe("cross-connection serialization (#407)", () => {
   function adminBeforeIssue(admin: () => unknown): { outcome: () => unknown } {
     let outcome: unknown = "not-run";
     const original = (provider as unknown as { issueTokenPair: (...a: unknown[]) => unknown }).issueTokenPair;
-    vi.spyOn(provider as never, "issueTokenPair" as never).mockImplementation(function (
-      this: unknown,
-      ...args: unknown[]
-    ) {
+    vi.spyOn(provider as unknown as { issueTokenPair: typeof original }, "issueTokenPair").mockImplementation((...args) => {
       try {
         outcome = admin();
       } catch (e) {
         outcome = e;
       }
       return original.apply(provider, args);
-    } as never);
+    });
     return { outcome: () => outcome };
   }
 

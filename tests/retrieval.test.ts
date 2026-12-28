@@ -371,7 +371,7 @@ describe("getInsightsByEntry", () => {
 
     const projectsOnly = getInsightsByEntry(db, "projects/", 1, 20);
     const namespaces = projectsOnly.map((r) => r.namespace);
-    expect(namespaces.every((ns) => ns.startsWith("projects/"))).toBe(true);
+    expect(namespaces.every((ns) => ns!.startsWith("projects/"))).toBe(true);
     expect(projectsOnly.some((r) => r.entry_id === entryB.id)).toBe(false);
   });
 
@@ -853,7 +853,7 @@ describe("getRetrievalAggregates", () => {
   });
 
   it("counts events and outcomes correctly", () => {
-    const eventId = logRetrievalEvent(db, {
+    logRetrievalEvent(db, {
       sessionId: "agg-session",
       toolName: "memory_query",
       queryText: "test",

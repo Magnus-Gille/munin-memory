@@ -293,7 +293,7 @@ describe("vec store/remove operations", () => {
     const embedding = makeEmbedding(1);
     const buf = embeddingToBuffer(embedding);
 
-    storeEmbedding(db, id, buf, "test-model");
+    storeEmbedding(db, id!, buf, "test-model");
 
     // Verify it's stored
     const row = db
@@ -309,7 +309,7 @@ describe("vec store/remove operations", () => {
     expect(entry.embedding_model).toBe("test-model");
 
     // Remove
-    removeEmbedding(db, id);
+    removeEmbedding(db, id!);
     const afterRemove = db
       .prepare("SELECT entry_id FROM entries_vec WHERE entry_id = ?")
       .get(id);
@@ -325,9 +325,9 @@ describe("semantic search (vec integration)", () => {
     const { id: fishId } = writeState(db, "animals/fish", "info", "All about fish", ["animal"]);
 
     // Store embeddings
-    storeEmbedding(db, catId, embeddingToBuffer(makeEmbedding(1)), "test");
-    storeEmbedding(db, dogId, embeddingToBuffer(makeEmbedding(2)), "test");
-    storeEmbedding(db, fishId, embeddingToBuffer(makeEmbedding(3)), "test");
+    storeEmbedding(db, catId!, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, dogId!, embeddingToBuffer(makeEmbedding(2)), "test");
+    storeEmbedding(db, fishId!, embeddingToBuffer(makeEmbedding(3)), "test");
 
     // Update status so we can verify
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?, ?)").run(catId, dogId, fishId);
@@ -343,8 +343,8 @@ describe("semantic search (vec integration)", () => {
     const { id: id1 } = writeState(db, "ns-a", "key1", "cat content", []);
     const { id: id2 } = writeState(db, "ns-b", "key2", "dog content", []);
 
-    storeEmbedding(db, id1, embeddingToBuffer(makeEmbedding(1)), "test");
-    storeEmbedding(db, id2, embeddingToBuffer(makeEmbedding(2)), "test");
+    storeEmbedding(db, id1!, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, id2!, embeddingToBuffer(makeEmbedding(2)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(id1, id2);
 
     const queryEmb = embeddingToBuffer(makeEmbedding(42));
@@ -356,8 +356,8 @@ describe("semantic search (vec integration)", () => {
     const { id: childId } = writeState(db, "ns-a/sub", "child", "subtree content", []);
     const { id: otherId } = writeState(db, "ns-b", "other", "other branch", []);
 
-    storeEmbedding(db, childId, embeddingToBuffer(makeEmbedding(1)), "test");
-    storeEmbedding(db, otherId, embeddingToBuffer(makeEmbedding(2)), "test");
+    storeEmbedding(db, childId!, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, otherId!, embeddingToBuffer(makeEmbedding(2)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(childId, otherId);
 
     const queryEmb = embeddingToBuffer(makeEmbedding(1));
@@ -371,7 +371,7 @@ describe("semantic search (vec integration)", () => {
     const { id: stateId } = writeState(db, "test/ns", "key1", "cat state", []);
     const { id: logId } = appendLog(db, "test/ns", "cat log", []);
 
-    storeEmbedding(db, stateId, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, stateId!, embeddingToBuffer(makeEmbedding(1)), "test");
     storeEmbedding(db, logId, embeddingToBuffer(makeEmbedding(1)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(stateId, logId);
 
@@ -384,8 +384,8 @@ describe("semantic search (vec integration)", () => {
     const { id: id1 } = writeState(db, "test/ns", "key1", "cat content", ["important"]);
     const { id: id2 } = writeState(db, "test/ns", "key2", "dog content", ["trivial"]);
 
-    storeEmbedding(db, id1, embeddingToBuffer(makeEmbedding(1)), "test");
-    storeEmbedding(db, id2, embeddingToBuffer(makeEmbedding(2)), "test");
+    storeEmbedding(db, id1!, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, id2!, embeddingToBuffer(makeEmbedding(2)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(id1, id2);
 
     const queryEmb = embeddingToBuffer(makeEmbedding(42));
@@ -464,8 +464,8 @@ describe("semantic search (vec integration)", () => {
     const { id: childId } = writeState(db, "ns-parent/sub", "child", "subtree child", []);
     const { id: otherId } = writeState(db, "ns-other", "other", "other branch", []);
 
-    storeEmbedding(db, childId, embeddingToBuffer(makeEmbedding(11)), "test");
-    storeEmbedding(db, otherId, embeddingToBuffer(makeEmbedding(12)), "test");
+    storeEmbedding(db, childId!, embeddingToBuffer(makeEmbedding(11)), "test");
+    storeEmbedding(db, otherId!, embeddingToBuffer(makeEmbedding(12)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(childId, otherId);
 
     const results = queryEntriesSemanticScored(db, {
@@ -483,8 +483,8 @@ describe("semantic search (vec integration)", () => {
     const { id: childId } = writeState(db, "ns-parent/sub", "child", "subtree child", []);
     const { id: otherId } = writeState(db, "ns-other", "other", "other branch", []);
 
-    storeEmbedding(db, childId, embeddingToBuffer(makeEmbedding(11)), "test");
-    storeEmbedding(db, otherId, embeddingToBuffer(makeEmbedding(12)), "test");
+    storeEmbedding(db, childId!, embeddingToBuffer(makeEmbedding(11)), "test");
+    storeEmbedding(db, otherId!, embeddingToBuffer(makeEmbedding(12)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(childId, otherId);
 
     const results = queryEntriesSemanticScored(db, {
@@ -512,8 +512,8 @@ describe("hybrid RRF search", () => {
         "public semantic hybrid cap fixture",
         [],
       );
-      entryIds.push(id);
-      storeEmbedding(db, id, embeddingToBuffer(makeEmbedding(1)), "test");
+      entryIds.push(id!);
+      storeEmbedding(db, id!, embeddingToBuffer(makeEmbedding(1)), "test");
     }
 
     const queryEmbedding = embeddingToBuffer(makeEmbedding(1));
@@ -539,8 +539,8 @@ describe("hybrid RRF search", () => {
     const lex2 = writeState(db, "test/ns", "zz-lex2", "tietoken filler words here to dilute the match", []).id;
     const sem1 = writeState(db, "test/ns", "aa-sem1", "nothing in common one", []).id;
     const sem2 = writeState(db, "test/ns", "aa-sem2", "nothing in common two", []).id;
-    storeEmbedding(db, sem1, embeddingToBuffer(makeEmbedding(1)), "test");
-    storeEmbedding(db, sem2, embeddingToBuffer(makeEmbedding(1.5)), "test");
+    storeEmbedding(db, sem1!, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, sem2!, embeddingToBuffer(makeEmbedding(1.5)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(sem1, sem2);
 
     const ftsOptions = { query: "tietoken", limit: 50, includeExpired: true };
@@ -567,9 +567,9 @@ describe("hybrid RRF search", () => {
     const { id: vecOnlyId } = writeState(db, "test/ns", "vec-only", "No keyword match here", ["test"]);
 
     // Store embeddings: "both" gets seed 1 (close to query), "fts-only" gets seed 99 (far), "vec-only" gets seed 1 (close)
-    storeEmbedding(db, bothId, embeddingToBuffer(makeEmbedding(1)), "test");
-    storeEmbedding(db, ftsOnlyId, embeddingToBuffer(makeEmbedding(99)), "test");
-    storeEmbedding(db, vecOnlyId, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, bothId!, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, ftsOnlyId!, embeddingToBuffer(makeEmbedding(99)), "test");
+    storeEmbedding(db, vecOnlyId!, embeddingToBuffer(makeEmbedding(1)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?, ?)").run(bothId, ftsOnlyId, vecOnlyId);
 
     const queryEmb = embeddingToBuffer(makeEmbedding(1));
@@ -590,8 +590,8 @@ describe("hybrid RRF search", () => {
     // Entry only matchable by vec (no FTS match for "searchterm")
     const { id: vecId } = writeState(db, "test/ns", "vec", "completely different content", []);
 
-    storeEmbedding(db, ftsId, embeddingToBuffer(makeEmbedding(99)), "test");
-    storeEmbedding(db, vecId, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, ftsId!, embeddingToBuffer(makeEmbedding(99)), "test");
+    storeEmbedding(db, vecId!, embeddingToBuffer(makeEmbedding(1)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(ftsId, vecId);
 
     const queryEmb = embeddingToBuffer(makeEmbedding(1));
@@ -621,8 +621,8 @@ describe("hybrid RRF search", () => {
     // Unrelated entry with far embedding so it doesn't crowd the result.
     const { id: unrelatedId } = writeState(db, "test/ns", "unrelated", "completely different", []);
 
-    storeEmbedding(db, oauthId, embeddingToBuffer(makeEmbedding(99)), "test");
-    storeEmbedding(db, unrelatedId, embeddingToBuffer(makeEmbedding(50)), "test");
+    storeEmbedding(db, oauthId!, embeddingToBuffer(makeEmbedding(99)), "test");
+    storeEmbedding(db, unrelatedId!, embeddingToBuffer(makeEmbedding(50)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id IN (?, ?)").run(oauthId, unrelatedId);
 
     const queryEmb = embeddingToBuffer(makeEmbedding(1));
@@ -807,8 +807,8 @@ describe("background worker", () => {
 
     const row = (id: string) =>
       db.prepare("SELECT embedding_status, embedding_claim_token FROM entries WHERE id = ?").get(id);
-    expect(row(b)).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
-    expect((row(a) as { embedding_status: string }).embedding_status).not.toBe("processing");
+    expect(row(b!)).toEqual({ embedding_status: "processing", embedding_claim_token: "other-worker" });
+    expect((row(a!) as { embedding_status: string }).embedding_status).not.toBe("processing");
   });
 
   it.skipIf(!vecAvailable)("does not mark failed a row another worker reclaimed (MUNIN-170)", async () => {
@@ -885,7 +885,7 @@ describe("background worker", () => {
       if (current.updated_at !== claimedUpdatedAt) {
         return false; // Stale — skip
       }
-      storeEmbedding(db, id, buf, "test");
+      storeEmbedding(db, id!, buf, "test");
       return true;
     });
     const stored = txn();
@@ -942,7 +942,7 @@ describe("background worker", () => {
       lock();
       expect(() => startEmbeddingWorker(db)).not.toThrow();
       unlock();
-      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+      await waitFor(() => expect(statusOf(id!)).toBe("generated"));
     });
 
     it.skipIf(!vecAvailable)("survives locked batch ticks and embeds after release", async () => {
@@ -952,7 +952,7 @@ describe("background worker", () => {
       await waitFor(() => expect(busyLines().length + onUnhandled.mock.calls.length).toBeGreaterThanOrEqual(2));
       expect(onUnhandled).not.toHaveBeenCalled();
       unlock();
-      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+      await waitFor(() => expect(statusOf(id!)).toBe("generated"));
       await expect(stopEmbeddingWorker()).resolves.toBeUndefined();
       expect(onUnhandled).not.toHaveBeenCalled();
     });
@@ -969,7 +969,7 @@ describe("background worker", () => {
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
 
       unlock();
-      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+      await waitFor(() => expect(statusOf(id!)).toBe("generated"));
       errorSpy.mockClear();
       lock();
       await waitFor(() => expect(busyLines().length).toBeGreaterThanOrEqual(1));
@@ -987,14 +987,14 @@ describe("background worker", () => {
 
       startEmbeddingWorker(db);
       await waitFor(() => expect(busyLines().length).toBeGreaterThanOrEqual(1));
-      expect(statusOf(id)).toBe("processing");
+      expect(statusOf(id!)).toBe("processing");
       expect(onUnhandled).not.toHaveBeenCalled();
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       _setExtractorForTesting(mockExtractor as any);
       _embeddingConfig.claimTimeoutMs = 1;
       unlock();
-      await waitFor(() => expect(statusOf(id)).toBe("generated"));
+      await waitFor(() => expect(statusOf(id!)).toBe("generated"));
     });
 
     it.skipIf(!vecAvailable)("still rejects the batch on a non-busy database error", async () => {
@@ -1052,7 +1052,7 @@ describe("writeState resets embedding status", () => {
 describe("delete cleans up vec entries", () => {
   it.skipIf(!vecAvailable)("single key delete removes vec entry", () => {
     const { id } = writeState(db, "test/ns", "key1", "cat content", []);
-    storeEmbedding(db, id, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, id!, embeddingToBuffer(makeEmbedding(1)), "test");
     db.prepare("UPDATE entries SET embedding_status = 'generated' WHERE id = ?").run(id);
 
     executeDelete(db, "test/ns", "key1");
@@ -1065,8 +1065,8 @@ describe("delete cleans up vec entries", () => {
     const { id: id1 } = writeState(db, "test/ns", "key1", "cat content", []);
     const { id: id2 } = writeState(db, "test/ns", "key2", "dog content", []);
 
-    storeEmbedding(db, id1, embeddingToBuffer(makeEmbedding(1)), "test");
-    storeEmbedding(db, id2, embeddingToBuffer(makeEmbedding(2)), "test");
+    storeEmbedding(db, id1!, embeddingToBuffer(makeEmbedding(1)), "test");
+    storeEmbedding(db, id2!, embeddingToBuffer(makeEmbedding(2)), "test");
 
     executeDelete(db, "test/ns");
 
@@ -1534,10 +1534,10 @@ describe("worker stale-model convergence", () => {
       expect(identity).not.toBeNull();
       const { id: legacyId } = writeState(db, "test/runner-guard", "legacy", "legacy cats", []);
       const { id: wrongIdentityId } = writeState(db, "test/runner-guard", "wrong-identity", "stale identity cats", []);
-      storeEmbedding(db, activeId, embeddingToBuffer(makeEmbedding(1)), activeModel, identity!);
-      storeEmbedding(db, staleId, embeddingToBuffer(makeEmbedding(2)), "stale-model", identity!);
-      storeEmbedding(db, legacyId, embeddingToBuffer(makeEmbedding(1)), activeModel);
-      storeEmbedding(db, wrongIdentityId, embeddingToBuffer(makeEmbedding(1)), activeModel, "wrong-identity");
+      storeEmbedding(db, activeId!, embeddingToBuffer(makeEmbedding(1)), activeModel, identity!);
+      storeEmbedding(db, staleId!, embeddingToBuffer(makeEmbedding(2)), "stale-model", identity!);
+      storeEmbedding(db, legacyId!, embeddingToBuffer(makeEmbedding(1)), activeModel);
+      storeEmbedding(db, wrongIdentityId!, embeddingToBuffer(makeEmbedding(1)), activeModel, "wrong-identity");
 
       // executeQuery with mode="semantic", no queryEmbeddingProvider, no queryEmbeddingModel.
       // The mock extractor returns a deterministic embedding for "cats" (seed 1).

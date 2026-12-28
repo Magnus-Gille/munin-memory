@@ -313,9 +313,7 @@ describe("runBenchmark (end-to-end report shape)", () => {
     const idMap = new Map<string, string>();
     for (const e of ENTRIES) {
       const r = writeState(db, e.namespace, e.key, e.content, e.tags);
-      if (r.status === "success") {
-        idMap.set(`${e.namespace}::${e.key}`, r.entry.id);
-      }
+      idMap.set(`${e.namespace}::${e.key}`, r.id!);
     }
     db.close();
 
@@ -435,6 +433,8 @@ describe("runBenchmark (end-to-end report shape)", () => {
     // Scoring fields present (regression guard against scorer/runner drift).
     expect(report.overall.recallAt20).toBeGreaterThanOrEqual(report.overall.recallAt5);
     expect(report.overall.recallAt10).toBeGreaterThanOrEqual(report.overall.recallAt5);
+    // The four queries with a real target find it; "no-hit" does not.
+    expect(report.overall.recallAt5).toBeCloseTo(4 / 5, 5);
   }, 30_000);
 
   it("warns when querySetSources is omitted and emits an untracked checksum", async () => {
