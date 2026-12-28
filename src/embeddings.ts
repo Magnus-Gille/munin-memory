@@ -221,7 +221,7 @@ async function loadFeatureExtractionPipeline(
     "feature-extraction",
     model,
     options,
-  ) as unknown as Promise<LoadedPipeline>);
+  ) as unknown as Promise<LoadedPipeline>, options.local_files_only === true);
 }
 
 // --- Embedding generation ---

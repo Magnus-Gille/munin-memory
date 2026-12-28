@@ -1257,9 +1257,15 @@ describe("cross-zone exfil guard", () => {
 
 describe("initConsolidation", () => {
   it("returns false when MUNIN_CONSOLIDATION_ENABLED not set", () => {
-    delete process.env.MUNIN_CONSOLIDATION_ENABLED;
-    const result = initConsolidation();
-    expect(typeof result).toBe("boolean");
+    // The variable is read at import; the key alone must not turn it on.
+    expect(_consolidationConfig.enabled).toBe(false);
+    vi.stubEnv("OPENROUTER_API_KEY", "test-key");
+    try {
+      expect(initConsolidation()).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      _setApiKey(null);
+    }
   });
 
   it("returns false when OPENROUTER_API_KEY is missing", () => {
@@ -1651,10 +1657,18 @@ describe("circuit breaker", () => {
   });
 
   it("skips batch processing when no workerDb set", async () => {
+    for (let i = 0; i < _consolidationConfig.minLogs; i++) appendLog(db, "projects/nodb", `Log ${i}`, []);
     _setApiKey("test-key");
     _setWorkerDb(null);
-    await processConsolidationBatch();
-    _setApiKey(null);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await processConsolidationBatch();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      _setApiKey(null);
+    }
   });
 });
 
@@ -2313,70 +2327,51 @@ describe("processConsolidationBatch — circuit breaker trip inside the batch lo
     _setWorkerDb(null);
   });
 
-  it("trips the breaker and stops the loop after maxFailures errors", async () => {
-    // We run processConsolidationBatch with a fake API key.
-    // Each candidate namespace calls consolidateNamespace → callOpenRouter → fetch fails.
-    // The error result increments circuitBreakerFailures until maxFailures is reached.
+  it("skips the batch immediately when circuitBreakerTripped is already true at call time", async () => {
     const failCount = _consolidationConfig.maxFailures;
     for (let ns = 0; ns < failCount + 2; ns++) {
       for (let i = 0; i < _consolidationConfig.minLogs; i++) {
         appendLog(db, `projects/trip${ns}`, `Log ${i}`, []);
       }
     }
-
-    _setApiKey("fake-key-will-fail-fetch");
+    _setApiKey("test-key");
     _setWorkerDb(db);
+    const fetchMock = vi.fn().mockRejectedValue(new Error("API error"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await processConsolidationBatch();
+      expect(getConsolidationHealth().circuit_breaker_tripped).toBe(true);
+      const callsWhenTripped = fetchMock.mock.calls.length;
+      expect(callsWhenTripped).toBeGreaterThan(0);
 
-    await processConsolidationBatch();
-
-    // If circuit breaker tripped, isConsolidationAvailable returns false.
-    // With a fake key and real fetch, most environments will see network errors.
-    // We just assert the function returned without throwing.
-    expect(typeof isConsolidationAvailable()).toBe("boolean");
-
-    // Verify the warn message was emitted when the breaker tripped
-    // (or that no error was thrown — network failures may vary).
-  });
-
-  it("skips the batch immediately when circuitBreakerTripped is already true at call time", async () => {
-    // Seed a namespace but mark the circuit as already tripped
-    for (let i = 0; i < _consolidationConfig.minLogs; i++) {
-      appendLog(db, "projects/alreadytripped", `Log ${i}`, []);
+      // Namespaces are still waiting, so only the breaker can stop this call.
+      await processConsolidationBatch();
+      expect(fetchMock).toHaveBeenCalledTimes(callsWhenTripped);
+    } finally {
+      _resetHealthState();
+      vi.unstubAllGlobals();
     }
-
-    _setApiKey("fake-key");
-    _setWorkerDb(db);
-
-    // Trip the breaker manually via repeated processConsolidationBatch calls
-    // (or just check that the guard path exits early — we simulate by calling
-    // the function twice; if it tripped on the first call, the second is a no-op).
-    await processConsolidationBatch();
-    await processConsolidationBatch();
-
-    // Main assertion: neither call threw an unhandled error.
-    // We can't easily assert "no synthesis" because the real fetch may or may not
-    // resolve, but we verify function stability.
-    expect(true).toBe(true);
   });
 
   it("resets circuitBreakerFailures to 0 when a namespace consolidates successfully", async () => {
-    // Use consolidateNamespace directly (not processConsolidationBatch) to simulate
-    // the success branch that resets the counter.
-    for (let i = 0; i < 3; i++) appendLog(db, "projects/successreset", `Log ${i}`, []);
+    for (let i = 0; i < _consolidationConfig.minLogs; i++) {
+      appendLog(db, "projects/successreset", `Log ${i}`, []);
+    }
+    _setApiKey("test-key");
+    _setWorkerDb(db);
+    const fetchMock = vi.fn().mockRejectedValue(new Error("API error"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await processConsolidationBatch();
+      expect(getConsolidationHealth().failures).toBe(1);
 
-    const successCallApi = vi.fn<(p: string) => Promise<ChatCompletionResponse>>().mockResolvedValue(cannedResponse);
-    const result = await consolidateNamespace(db, "projects/successreset", successCallApi);
-    expect(result.error).toBeUndefined();
-    expect(result.logs_processed).toBeGreaterThan(0);
-
-    // After a successful consolidation the circuit breaker failure count resets.
-    // isConsolidationAvailable depends on config.enabled (fixed at import time),
-    // apiKey, and circuitBreakerTripped. We just verify it hasn't tripped.
-    _setApiKey("real-init-key");
-    // config.enabled is false in the test env (MUNIN_CONSOLIDATION_ENABLED not set),
-    // so isConsolidationAvailable will still be false — but no exception is thrown.
-    expect(typeof isConsolidationAvailable()).toBe("boolean");
-    _setApiKey(null);
+      fetchMock.mockImplementation(async () => Response.json(cannedResponse));
+      await processConsolidationBatch();
+      expect(getConsolidationHealth().failures).toBe(0);
+    } finally {
+      _resetHealthState();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -2389,20 +2384,25 @@ describe("isConsolidationAvailable — edge conditions", () => {
   });
 
   it("returns true when config.enabled is true, apiKey is set, and breaker is not tripped", () => {
-    // config.enabled is fixed at module import time; if MUNIN_CONSOLIDATION_ENABLED
-    // was false at import, this will remain false. We test the apiKey + breaker path.
-    _setApiKey("some-key");
-    // isConsolidationAvailable: config.enabled && apiKey !== null && !circuitBreakerTripped
-    // config.enabled is the only part we can't override easily.
-    const result = isConsolidationAvailable();
-    expect(typeof result).toBe("boolean");
-    // If config.enabled is false (typical test env), the function returns false.
-    // If it's true, it returns true. Either is correct given the environment.
+    const savedEnabled = _consolidationConfig.enabled;
+    _consolidationConfig.enabled = true;
+    try {
+      _setApiKey("some-key");
+      expect(isConsolidationAvailable()).toBe(true);
+    } finally {
+      _consolidationConfig.enabled = savedEnabled;
+    }
   });
 
-  it("returns false when apiKey is null even if config.enabled were true", () => {
-    _setApiKey(null);
-    expect(isConsolidationAvailable()).toBe(false);
+  it("returns false when apiKey is null even if config.enabled is true", () => {
+    const savedEnabled = _consolidationConfig.enabled;
+    _consolidationConfig.enabled = true;
+    try {
+      _setApiKey(null);
+      expect(isConsolidationAvailable()).toBe(false);
+    } finally {
+      _consolidationConfig.enabled = savedEnabled;
+    }
   });
 });
 

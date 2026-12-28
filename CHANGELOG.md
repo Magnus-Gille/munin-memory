@@ -158,6 +158,10 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- `MUNIN_EMBEDDINGS_LOCAL_ONLY=true` no longer contacts huggingface.co when the embedding
+  model is missing from the local cache (MUNIN-497). One lookup of the model's `config.json`
+  ignored the setting. No memory content was sent, and a cached model loads as before.
+
 - OAuth protected-resource metadata is now also served at
   `/.well-known/oauth-protected-resource/mcp` with `resource` set to the `/mcp` URL, and a
   401 from `/mcp` points there, as RFC 9728 requires (MUNIN-419). The origin document and

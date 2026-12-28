@@ -12,8 +12,17 @@ let sourceLoadQueue: Promise<void> = Promise.resolve();
  * when allowLocalModels=false. Give it a fresh empty local source root instead:
  * only the revision-scoped FileCache or pinned Hub URL can provide model files.
  * Serialize our loads because Transformers env is process-global.
+ *
+ * `localOnly` also blocks remote loads here: pipeline() does not pass
+ * local_files_only on to its first config.json lookup, so that option alone
+ * still contacts the Hub when the model is not cached.
  */
-export async function withPinnedEmbeddingSource<T>(env: ModelSourceEnv, cacheDir: string, load: () => Promise<T>): Promise<T> {
+export async function withPinnedEmbeddingSource<T>(
+  env: ModelSourceEnv,
+  cacheDir: string,
+  load: () => Promise<T>,
+  localOnly = false,
+): Promise<T> {
   const previousLoad = sourceLoadQueue;
   let release!: () => void;
   sourceLoadQueue = new Promise<void>((resolve) => { release = resolve; });
@@ -31,6 +40,7 @@ export async function withPinnedEmbeddingSource<T>(env: ModelSourceEnv, cacheDir
     emptyRoot = mkdtempSync(join(cacheDir, ".munin-empty-model-source-"));
     Object.assign(env, {
       localModelPath: emptyRoot, allowLocalModels: true,
+      allowRemoteModels: previous.allowRemoteModels && !localOnly,
       cacheDir, useFSCache: true, useBrowserCache: false, useCustomCache: false,
       remoteHost: "https://huggingface.co/", remotePathTemplate: "{model}/resolve/{revision}/",
     });
