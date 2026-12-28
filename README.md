@@ -357,7 +357,7 @@ with positive jitter and bounded defaults: two retries, a 10-second total wait
 budget, and 250 ms maximum jitter. Override these with
 `MUNIN_BRIDGE_RATE_LIMIT_RETRIES`, `MUNIN_BRIDGE_RATE_LIMIT_MAX_WAIT_MS`, and
 `MUNIN_BRIDGE_RATE_LIMIT_JITTER_MS`. Authentication failures (401/403) and other
-HTTP failures are never retried by this path.
+HTTP failures are never retried, except the gateway errors described below.
 
 Thrown network errors are reported with a sanitised cause summary: an error code, an
 allowlisted syscall and a fixed description from a constant table (for example
@@ -370,9 +370,15 @@ backoff budget and the request timeout. That window lets the bridge's MCP
 `initialize` handshake ride out a short connectivity gap, such as a laptop waking
 or Wi-Fi reconnecting, instead of leaving the client's server marked failed. Override
 with `MUNIN_BRIDGE_NETWORK_RETRIES` (0–10) and `MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS`
-(up to 60000). Writes are never retried automatically after a
-thrown network failure, because no network error proves the server did not apply the
-request. The server-marked `admission-v1` 429 path above remains retryable because it
+(up to 60000). HTTP 502, 503 and 504 answers to read-only requests are retried from
+the same budget: that is what a tunnel or reverse proxy returns while the server
+restarts. The session-ending `DELETE` is the exception and is not retried. When the
+budget is spent the last response is returned, so the usual HTTP status error is
+reported; if the request timeout expires first, the timeout error is reported instead.
+Time spent on network and gateway retries does not count against the 429 budget above.
+Writes are never retried automatically after a
+thrown network failure or a gateway error, because neither proves the server did not
+apply the request. The server-marked `admission-v1` 429 path above remains retryable because it
 rejects before execution. A write that fails reports what is known: when the chain
 proves the failure happened while connecting, the error says the request was most
 likely not applied; otherwise it says it may or may not have been applied. Either way,

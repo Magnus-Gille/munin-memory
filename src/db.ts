@@ -53,6 +53,17 @@ import {
 let _vecLoaded = false;
 
 /**
+ * True for SQLite lock contention (another connection held the lock for longer
+ * than busy_timeout), including extended codes such as SQLITE_BUSY_SNAPSHOT.
+ * Background work treats this as "try again later", never as fatal (MUNIN-491).
+ */
+export function isSqliteBusyError(err: unknown): err is { code: string } {
+  if (typeof err !== "object" || err === null) return false;
+  const { code } = err as { code?: unknown };
+  return typeof code === "string" && (code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED"));
+}
+
+/**
  * Strictly parse an integer from a raw string value for SQLite PRAGMA settings.
  *
  * Accepts only all-digit strings (optionally prefixed with a sign handled

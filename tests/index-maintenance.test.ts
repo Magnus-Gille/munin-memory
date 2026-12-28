@@ -1,7 +1,12 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
 import { describe, it, expect, vi } from "vitest";
 import { createQuerySnapshot, initDatabase } from "../src/db.js";
 import {
   runMaintenancePrune,
+  runMaintenancePruneSkippingBusy,
   startMaintenancePruneTimer,
   stopMaintenancePruneTimer,
 } from "../src/index.js";
@@ -300,6 +305,93 @@ describe("runMaintenancePrune", () => {
         process.env.MUNIN_REDACTION_LOG_RETENTION_DAYS = originalRetention;
       }
       db.close();
+    }
+  });
+});
+
+describe("maintenance while another process holds the write lock (MUNIN-491)", () => {
+  // A second connection holding BEGIN IMMEDIATE past busy_timeout is what a
+  // long external maintenance job looks like to the server.
+  function lockedFixture() {
+    const dir = mkdtempSync(join(tmpdir(), "munin-maintenance-busy-"));
+    const path = join(dir, "memory.db");
+    const db = initDatabase(path);
+    db.pragma("busy_timeout = 1");
+    insertQuerySnapshot(db, "expired-under-lock", "2000-01-01T00:00:00.000Z", "2000-01-01T00:05:00.000Z");
+    const locker = new Database(path);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const busyLines = () =>
+      errorSpy.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.startsWith("[maintenance]") && line.includes("SQLITE_BUSY"));
+    const snapshots = () =>
+      (db.prepare("SELECT COUNT(*) AS count FROM query_snapshots").get() as { count: number }).count;
+    const dispose = () => {
+      errorSpy.mockRestore();
+      if (locker.inTransaction) locker.exec("ROLLBACK");
+      locker.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    };
+    return { db, locker, busyLines, snapshots, dispose };
+  }
+
+  it("skips a run instead of throwing, and reports whether it ran", () => {
+    const f = lockedFixture();
+    try {
+      f.locker.exec("BEGIN IMMEDIATE");
+      const additionalCleanup = vi.fn();
+      expect(runMaintenancePruneSkippingBusy(f.db, "startup prune", additionalCleanup)).toBe(false);
+      expect(f.busyLines()).toHaveLength(1);
+      expect(f.busyLines()[0]).toContain("startup prune");
+      expect(f.snapshots()).toBe(1);
+
+      f.locker.exec("ROLLBACK");
+      expect(runMaintenancePruneSkippingBusy(f.db, "startup prune", additionalCleanup)).toBe(true);
+      expect(f.snapshots()).toBe(0);
+      expect(additionalCleanup).toHaveBeenCalledTimes(2);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  it("still throws errors that are not lock contention", () => {
+    const f = lockedFixture();
+    try {
+      const boom = new Error("boom");
+      expect(() =>
+        runMaintenancePruneSkippingBusy(f.db, "prune", () => {
+          throw boom;
+        }),
+      ).toThrow(boom);
+      expect(f.busyLines()).toEqual([]);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  it("keeps the periodic timer alive through a lock and prunes after release", async () => {
+    const f = lockedFixture();
+    const onUncaught = vi.fn();
+    process.on("uncaughtException", onUncaught);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    try {
+      f.locker.exec("BEGIN IMMEDIATE");
+      timer = startMaintenancePruneTimer(f.db, { intervalMs: 5 });
+      await vi.waitFor(
+        () => expect(f.busyLines().length + onUncaught.mock.calls.length).toBeGreaterThanOrEqual(2),
+        { timeout: 3000, interval: 5 },
+      );
+      expect(onUncaught).not.toHaveBeenCalled();
+      expect(f.snapshots()).toBe(1);
+
+      f.locker.exec("ROLLBACK");
+      await vi.waitFor(() => expect(f.snapshots()).toBe(0), { timeout: 3000, interval: 5 });
+      expect(onUncaught).not.toHaveBeenCalled();
+    } finally {
+      stopMaintenancePruneTimer(timer);
+      process.off("uncaughtException", onUncaught);
+      f.dispose();
     }
   });
 });

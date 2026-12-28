@@ -13,6 +13,7 @@ import {
   readState,
   recordCrossZoneBlock,
   nowUTC,
+  isSqliteBusyError,
 } from "./db.js";
 import {
   resolveNamespaceClassificationFloor,
@@ -416,10 +417,18 @@ function scheduleNextRun(): void {
   workerTimer = setTimeout(() => {
     workerTimer = null;
     if (!workerDb || workerProcessing) return;
-    workerInflightPromise = processConsolidationBatch().finally(() => {
-      workerInflightPromise = null;
-      if (workerDb) scheduleNextRun();
-    });
+    workerInflightPromise = processConsolidationBatch()
+      .catch((err: unknown) => {
+        // A database locked by another process must not end the server
+        // (MUNIN-491). Nothing is retried here: the next scheduled run starts
+        // from the persisted state. Other errors reject as before.
+        if (!isSqliteBusyError(err)) throw err;
+        console.error(`consolidation: run skipped, database busy (${err.code}); the next interval retries`);
+      })
+      .finally(() => {
+        workerInflightPromise = null;
+        if (workerDb) scheduleNextRun();
+      });
   }, config.intervalMs);
   // Never keep the process alive just for the next run; the transport does that.
   workerTimer.unref();

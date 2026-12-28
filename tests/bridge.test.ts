@@ -1568,6 +1568,58 @@ describe("createBridge reconnect edge cases", () => {
     await expect(bridge.reconnect()).rejects.toThrow(/Initialize failed/);
   });
 
+  it("drops an initialize response that arrives after the handshake timed out", async () => {
+    vi.useFakeTimers();
+    try {
+      const sentToStdio: JSONRPCMessage[] = [];
+      const stdio = createMockTransport({
+        send: vi.fn().mockImplementation(async (msg: JSONRPCMessage) => {
+          sentToStdio.push(msg);
+        }),
+      });
+      let reconnectTransport: TransportLike | undefined;
+      let initId: string | number | undefined;
+      let transportCount = 0;
+      const logs: string[] = [];
+      const bridge = createBridge({
+        stdio,
+        createHttpTransport: () => {
+          transportCount++;
+          const t = createMockTransport({
+            // The initialize request is still in flight (for example being
+            // retried through a gateway outage) when the handshake timer fires.
+            send: vi.fn().mockImplementation(async (msg: JSONRPCMessage) => {
+              if ("method" in msg && msg.method === "initialize") initId = (msg as { id: string | number }).id;
+            }),
+          });
+          if (transportCount === 2) reconnectTransport = t;
+          return t;
+        },
+        log: (m) => logs.push(m),
+        onExit: vi.fn(),
+      });
+
+      const failed = expect(bridge.reconnect()).rejects.toThrow(/Initialize handshake timed out/);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await failed;
+
+      // The late answer to the bridge's own request must not reach the client,
+      // which never sent a request with that id.
+      reconnectTransport!.onmessage?.({ jsonrpc: "2.0", id: initId!, result: {} } as JSONRPCMessage);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentToStdio).toEqual([]);
+      expect(logs.some((m) => m.includes("late initialize response"))).toBe(true);
+
+      // Ordinary traffic on the same transport is still forwarded.
+      const reply = { jsonrpc: "2.0", id: 7, result: { ok: true } } as JSONRPCMessage;
+      reconnectTransport!.onmessage?.(reply);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentToStdio).toEqual([reply]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reconnect restores handlers on the new transport even when start fails", async () => {
     let transportCount = 0;
 
@@ -2814,6 +2866,176 @@ describe("createFetchWithTimeout network retry", () => {
     expect(message).toMatch(/^Bridge error: /);
     expect(message).toContain("ECONNRESET");
     expect(message).not.toContain("10.1.2.3");
+  });
+});
+
+describe("createFetchWithTimeout gateway-error retry", () => {
+  const okResponse = () => new Response("ok", { status: 200 });
+  const gateway = (status: number) => new Response(`upstream ${status}`, { status });
+  let sleep: ReturnType<typeof vi.fn<(d: number, s: AbortSignal) => Promise<void>>>;
+  let logs: string[];
+
+  beforeEach(() => {
+    sleep = vi.fn<(d: number, s: AbortSignal) => Promise<void>>().mockResolvedValue(undefined);
+    logs = [];
+  });
+
+  const SHORT_NETWORK_RETRY = { maxRetries: 2, delaysMs: [150, 500], jitterMs: 50, maxWaitMs: 5000 };
+
+  function make(fetchFn: typeof fetch, extra: Record<string, unknown> = {}) {
+    return createFetchWithTimeout(5000, {
+      fetchFn,
+      sleep,
+      random: () => 0,
+      uuid: () => "req-id-1234",
+      log: (m) => logs.push(m),
+      networkRetry: SHORT_NETWORK_RETRY,
+      ...extra,
+    });
+  }
+
+  it("retries initialize through a 502 while the origin restarts", async () => {
+    // The incident: the app reconnected while the server was restarting and
+    // the tunnel answered 502 for a few seconds.
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(gateway(502))
+      .mockResolvedValueOnce(gateway(502))
+      .mockResolvedValueOnce(okResponse());
+    const body = rpcBody("initialize");
+    const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body });
+    expect(result.status).toBe(200);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([150, 500]);
+    // Same body and request id on every attempt.
+    for (const call of fetchFn.mock.calls) {
+      expect((call[1] as RequestInit).body).toBe(body);
+      expect(new Headers((call[1] as RequestInit).headers).get("X-Munin-Request-Id")).toBe("req-id-1234");
+    }
+    expect(logs).toEqual([
+      "HTTP 502; retry 1/2 in 150ms [request id req-id-1234]",
+      "HTTP 502; retry 2/2 in 500ms [request id req-id-1234]",
+    ]);
+  });
+
+  it("retries 503 and 504 for read-only requests", async () => {
+    for (const status of [503, 504]) {
+      const fetchFn = vi.fn().mockResolvedValueOnce(gateway(status)).mockResolvedValueOnce(okResponse());
+      const result = await make(fetchFn)("https://example.com/mcp", {
+        method: "POST",
+        body: toolCallBody("memory_query"),
+      });
+      expect(result.status).toBe(200);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("discards the gateway response body before retrying", async () => {
+    const first = gateway(502);
+    const cancel = vi.spyOn(first.body!, "cancel");
+    const fetchFn = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(okResponse());
+    await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("never retries a write on a gateway error: the server may have applied it", async () => {
+    for (const status of [502, 503, 504]) {
+      const fetchFn = vi.fn().mockResolvedValue(gateway(status));
+      const result = await make(fetchFn)("https://example.com/mcp", {
+        method: "POST",
+        body: toolCallBody("memory_write"),
+      });
+      expect(result.status).toBe(status);
+      expect(await result.text()).toBe(`upstream ${status}`);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    }
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("returns the last gateway response unchanged once the retry budget is spent", async () => {
+    const fetchFn = vi.fn().mockImplementation(async () => gateway(502));
+    const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("initialize") });
+    // Callers keep seeing the HTTP status error they always saw.
+    expect(result.status).toBe(502);
+    expect(await result.text()).toBe("upstream 502");
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one retry budget between gateway errors and network errors", async () => {
+    const fetchFn = vi
+      .fn()
+      .mockRejectedValueOnce(fetchError("ECONNREFUSED", "x", "connect"))
+      .mockResolvedValueOnce(gateway(502))
+      .mockResolvedValueOnce(gateway(502));
+    const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+    expect(result.status).toBe(502);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([150, 500]);
+  });
+
+  it("does not retry when the backoff would exceed the request timeout", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(gateway(502));
+    const wrapped = createFetchWithTimeout(100, { fetchFn, sleep, random: () => 0, uuid: () => "req-id-1234" });
+    const result = await wrapped("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+    expect(result.status).toBe(502);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries the GET that opens the event stream but not the DELETE that ends the session", async () => {
+    const get = vi.fn().mockResolvedValueOnce(gateway(502)).mockResolvedValueOnce(okResponse());
+    expect((await make(get)("https://example.com/mcp", { method: "GET" })).status).toBe(200);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    // Session cleanup is best-effort and the bridge waits for it before
+    // exiting: retrying it would only delay shutdown during an outage.
+    sleep.mockClear();
+    const del = vi.fn().mockResolvedValue(gateway(502));
+    expect((await make(del)("https://example.com/mcp", { method: "DELETE" })).status).toBe(502);
+    expect(del).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("does not charge time spent on gateway or network retries to the 429 budget", async () => {
+    const throttled = () =>
+      new Response("limited", {
+        status: 429,
+        headers: { "Retry-After": "0", "X-Munin-Rate-Limit": "admission-v1" },
+      });
+    for (const outage of [
+      () => Promise.resolve(gateway(502)),
+      () => Promise.reject(fetchError("ECONNREFUSED", "x", "connect")),
+    ]) {
+      // A clock that only moves while the bridge sleeps: the default network
+      // window (15.25 s) is longer than the whole default 429 budget (10 s).
+      let clock = 0;
+      const advancingSleep = vi.fn(async (d: number) => {
+        clock += d;
+      });
+      const fetchFn = vi.fn();
+      for (let i = 0; i < 5; i++) fetchFn.mockImplementationOnce(outage);
+      fetchFn.mockResolvedValueOnce(throttled()).mockResolvedValueOnce(okResponse());
+      const wrapped = createFetchWithTimeout(60_000, {
+        fetchFn,
+        sleep: advancingSleep,
+        random: () => 0,
+        now: () => clock,
+        uuid: () => "req-id-1234",
+      });
+      const result = await wrapped("https://example.com/mcp", { method: "POST", body: rpcBody("initialize") });
+      expect(result.status).toBe(200);
+      expect(fetchFn).toHaveBeenCalledTimes(7);
+    }
+  });
+
+  it("leaves other error statuses alone", async () => {
+    for (const status of [400, 401, 404, 500]) {
+      const fetchFn = vi.fn().mockResolvedValue(gateway(status));
+      const result = await make(fetchFn)("https://example.com/mcp", { method: "POST", body: rpcBody("ping") });
+      expect(result.status).toBe(status);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    }
+    expect(sleep).not.toHaveBeenCalled();
   });
 });
 

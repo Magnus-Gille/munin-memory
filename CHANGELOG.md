@@ -137,6 +137,24 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- The server no longer exits when another process holds the database lock for longer than
+  `busy_timeout` (MUNIN-491). Background work now treats `SQLITE_BUSY` and `SQLITE_LOCKED`
+  as "try again later"; other database errors behave as before.
+  - Embedding worker: the startup orphan sweep is logged and skipped; a batch is logged and
+    the worker backs off (5 s doubling to 60 s) until a batch succeeds. Rows claimed before
+    the lock hit are returned to `pending` by the existing orphan sweep.
+  - Maintenance prune: the startup run and the 60-second timer log and skip the run.
+  - Consolidation worker: the run is logged and skipped; the next interval retries.
+- The stdio bridge now retries read-only requests, including the MCP `initialize`
+  handshake, when a proxy or tunnel answers HTTP 502, 503 or 504. It uses the existing
+  network retry budget (`MUNIN_BRIDGE_NETWORK_RETRIES`, `MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS`).
+  Before, a client that connected during a server restart got the 502 straight away and
+  stayed marked failed until someone reconnected it. Writes and the session-ending `DELETE`
+  are not retried. Once the budget is spent the last response is returned.
+- Bridge: time spent retrying network or gateway errors no longer uses up the separate
+  429 retry budget, so an admission 429 after an outage is still retried.
+- Bridge: an `initialize` response that arrives after the reconnect handshake timed out is
+  dropped instead of being forwarded to the client as an answer to a request it never sent.
 - Retention now covers `retrieval_feedback` (MUNIN-422). Its `query_text` and `detail`
   were never pruned, so text pasted before the 2026-10-24 masking fix stayed forever. After
   `MUNIN_ANALYTICS_RETENTION_DAYS` (default 90) the maintenance prune sets both columns to

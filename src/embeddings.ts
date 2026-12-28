@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { getDataDir, vecLoaded, storeEmbedding } from "./db.js";
+import { getDataDir, isSqliteBusyError, vecLoaded, storeEmbedding } from "./db.js";
 import { resolveKnob } from "./profiles.js";
 import { resolveEmbeddingIdentity } from "./internal/embedding-identity.js";
 import { withPinnedEmbeddingSource } from "./internal/embedding-source.js";
@@ -54,6 +54,9 @@ const config = {
   // A 'processing' claim older than this is treated as orphaned and reset to
   // 'pending' (MUNIN-170). Far longer than any healthy batch.
   claimTimeoutMs: 5 * 60_000,
+  // Delay bounds after a batch hits a busy database (MUNIN-491).
+  busyBackoffBaseMs: 5_000,
+  busyBackoffMaxMs: 60_000,
   localOnly: (process.env.MUNIN_EMBEDDINGS_LOCAL_ONLY ?? "false") === "true",
   // Optional L2 distance cutoff for semantic/hybrid KNN. Unset = unbounded
   // (current behavior). A finite, non-negative value drops vector candidates
@@ -80,6 +83,7 @@ let workerTimer: ReturnType<typeof setTimeout> | null = null;
 let workerProcessing = false;
 let workerInflightPromise: Promise<void> | null = null;
 let workerDb: Database.Database | null = null;
+let workerBusyStreak = 0;
 
 // --- Test hook ---
 
@@ -394,11 +398,29 @@ export function _getWorkerClaimTokenForTesting(): string {
   return workerClaimToken;
 }
 
+// better-sqlite3 is synchronous, so every busy attempt blocks the whole event
+// loop for busy_timeout; retrying every batchDelayMs would freeze request
+// handling. Back off exponentially while the database stays busy.
+function nextBatchDelayMs(): number {
+  if (workerBusyStreak === 0) return config.batchDelayMs;
+  return Math.min(
+    config.busyBackoffMaxMs,
+    Math.max(config.batchDelayMs, config.busyBackoffBaseMs) * 2 ** (workerBusyStreak - 1),
+  );
+}
+
 export function startEmbeddingWorker(db: Database.Database): void {
   if (!isEmbeddingAvailable()) return;
-  const reclaimed = resetOrphanedProcessingRows(db);
-  if (reclaimed > 0) {
-    console.error(`[embeddings] reset ${reclaimed} orphaned 'processing' row(s) to 'pending' on startup`);
+  try {
+    const reclaimed = resetOrphanedProcessingRows(db);
+    if (reclaimed > 0) {
+      console.error(`[embeddings] reset ${reclaimed} orphaned 'processing' row(s) to 'pending' on startup`);
+    }
+  } catch (err) {
+    if (!isSqliteBusyError(err)) throw err;
+    console.error(
+      `[embeddings] startup orphan sweep skipped, database busy (${err.code}); the per-batch sweep will heal orphans`,
+    );
   }
   workerDb = db;
   scheduleNextBatch();
@@ -419,6 +441,7 @@ export async function stopEmbeddingWorker(): Promise<void> {
     if (workerInflightPromise) await workerInflightPromise;
   } finally {
     workerInflightPromise = null;
+    workerBusyStreak = 0;
     if (workerTimer !== null) {
       clearTimeout(workerTimer);
       workerTimer = null;
@@ -437,7 +460,7 @@ function scheduleNextBatch(): void {
         scheduleNextBatch();
       }
     });
-  }, config.batchDelayMs);
+  }, nextBatchDelayMs());
   // Never keep the process alive just for the next batch; the transport does that.
   workerTimer.unref();
 }
@@ -445,6 +468,7 @@ function scheduleNextBatch(): void {
 async function processBatch(): Promise<void> {
   if (!workerDb || !isEmbeddingAvailable()) return;
   workerProcessing = true;
+  let busy = false;
 
   try {
     const db = workerDb;
@@ -533,7 +557,18 @@ async function processBatch(): Promise<void> {
 
       txn();
     }
+  } catch (err) {
+    if (!isSqliteBusyError(err)) throw err;
+    // Rows already claimed stay 'processing' on purpose: the orphan sweep
+    // returns them to 'pending' after claimTimeoutMs. Requeueing now would
+    // block for another busy_timeout.
+    busy = true;
+    workerBusyStreak += 1;
+    console.error(
+      `[embeddings] batch skipped, database busy (${err.code}); retrying in ${nextBatchDelayMs()} ms (streak ${workerBusyStreak})`,
+    );
   } finally {
+    if (!busy) workerBusyStreak = 0;
     workerProcessing = false;
   }
 }

@@ -28,7 +28,9 @@
  *   MUNIN_BRIDGE_NETWORK_MAX_WAIT_MS — Total network backoff budget (default: 20000).
  *
  * Thrown network failures report a sanitised cause summary and are retried only
- * for read-only requests (including initialize), never writes. Server-marked admission-v1 429 responses
+ * for read-only requests (including initialize), never writes. Gateway errors
+ * (HTTP 502/503/504, what the tunnel answers while the server restarts) are
+ * retried the same way, from the same budget. Server-marked admission-v1 429 responses
  * remain retryable because they reject before execution. Every request carries
  * X-Munin-Request-Id.
  */
@@ -480,6 +482,14 @@ export const DEFAULT_BRIDGE_NETWORK_RETRY: BridgeNetworkRetryConfig = {
   maxWaitMs: 20_000,
 };
 
+/**
+ * Statuses a proxy or tunnel in front of the server answers with while the
+ * origin is down or restarting. Retried for read-only requests only, from the
+ * network retry budget: a 502 or 504 can also arrive after the origin applied
+ * the request, so a write is never repeated.
+ */
+export const BRIDGE_RETRYABLE_GATEWAY_STATUSES: readonly number[] = [502, 503, 504];
+
 export function getBridgeNetworkRetryConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): BridgeNetworkRetryConfig {
@@ -569,6 +579,9 @@ export function createFetchWithTimeout(
     const headers = new Headers(init?.headers);
     headers.set(BRIDGE_REQUEST_ID_HEADER, requestId);
     const readOnly = isReadOnlyBridgeRequest(init);
+    // Session termination (DELETE) is best-effort and the bridge awaits it
+    // before exiting, so a gateway error there is returned at once.
+    const gatewayRetryable = readOnly && (init?.method ?? "GET").toUpperCase() !== "DELETE";
     const controller = new AbortController();
     const timeoutId = setTimeout(
       () => controller.abort(new Error(`Request timeout after ${timeoutMs}ms`)),
@@ -593,8 +606,25 @@ export function createFetchWithTimeout(
       let waitedMs = 0;
       let networkRetriesUsed = 0;
       let networkWaitedMs = 0;
+      // Wall time spent on attempts that ended in a network or gateway retry,
+      // including the backoff. Kept out of the 429 budget, which is separate.
+      let networkSpentMs = 0;
+      // One budget for thrown network errors and gateway statuses: both mean
+      // "the server could not be reached right now".
+      const nextNetworkDelayMs = (): number => {
+        const baseDelay =
+          networkRetry.delaysMs[
+            Math.min(networkRetriesUsed, networkRetry.delaysMs.length - 1)
+          ] ?? 0;
+        return baseDelay + Math.floor(Math.max(0, random()) * networkRetry.jitterMs);
+      };
+      const networkRetryFits = (delayMs: number): boolean =>
+        networkRetriesUsed < networkRetry.maxRetries &&
+        networkWaitedMs + delayMs <= networkRetry.maxWaitMs &&
+        now() - startedAt + delayMs < timeoutMs;
 
       while (true) {
+        const attemptStartedAt = now();
         let response: Response;
         try {
           response = await fetchFn(input, {
@@ -610,24 +640,15 @@ export function createFetchWithTimeout(
           // Writes are never retried: no network error proves the server did
           // not apply the request.
           const retryable = readOnly;
-          const baseDelay =
-            networkRetry.delaysMs[
-              Math.min(networkRetriesUsed, networkRetry.delaysMs.length - 1)
-            ] ?? 0;
-          const delayMs =
-            baseDelay + Math.floor(Math.max(0, random()) * networkRetry.jitterMs);
-          if (
-            retryable &&
-            networkRetriesUsed < networkRetry.maxRetries &&
-            networkWaitedMs + delayMs <= networkRetry.maxWaitMs &&
-            now() - startedAt + delayMs < timeoutMs
-          ) {
+          const delayMs = nextNetworkDelayMs();
+          if (retryable && networkRetryFits(delayMs)) {
             networkRetriesUsed += 1;
             retryLog(
               `Network error (${causeSummary}); retry ${networkRetriesUsed}/${networkRetry.maxRetries} in ${delayMs}ms [request id ${requestId}]`,
             );
             await sleep(delayMs, controller.signal);
             networkWaitedMs += delayMs;
+            networkSpentMs += Math.max(0, now() - attemptStartedAt);
             continue;
           }
           const failure = new BridgeNetworkError({
@@ -639,6 +660,22 @@ export function createFetchWithTimeout(
           });
           retryLog(`Request failed: ${failure.message}`);
           throw failure;
+        }
+        if (gatewayRetryable && BRIDGE_RETRYABLE_GATEWAY_STATUSES.includes(response.status)) {
+          const delayMs = nextNetworkDelayMs();
+          if (networkRetryFits(delayMs)) {
+            networkRetriesUsed += 1;
+            retryLog(
+              `HTTP ${response.status}; retry ${networkRetriesUsed}/${networkRetry.maxRetries} in ${delayMs}ms [request id ${requestId}]`,
+            );
+            await response.body?.cancel().catch(() => {});
+            await sleep(delayMs, controller.signal);
+            networkWaitedMs += delayMs;
+            networkSpentMs += Math.max(0, now() - attemptStartedAt);
+            continue;
+          }
+          // Budget spent: hand the response back so the caller reports the
+          // HTTP status error it always did.
         }
         if (
           response.status !== 429 ||
@@ -657,7 +694,7 @@ export function createFetchWithTimeout(
         const delayMs = retryAfterMs + jitterMs;
         await response.body?.cancel().catch(() => {});
 
-        const elapsedMs = Math.max(waitedMs, now() - startedAt);
+        const elapsedMs = Math.max(waitedMs, now() - startedAt - networkSpentMs);
         if (
           retriesUsed >= retry.maxRetries ||
           elapsedMs + delayMs > retry.maxWaitMs
@@ -725,12 +762,26 @@ export function createBridge(config: BridgeConfig) {
   let stdinClosed = false;
   let cleaningUp = false;
   let reconnecting = false;
+  // Ids of initialize requests the bridge itself sent while reconnecting.
+  const internalInitIds = new Set<string>();
 
   const sendQueue: JSONRPCMessage[] = [];
   let sending = false;
 
   // Forward server responses to Claude Code via stdio
   function forwardToStdio(message: JSONRPCMessage): void {
+    // The reconnect handshake can time out while its initialize request is
+    // still in flight (for example being retried through an outage). The
+    // answer then arrives here; the client never sent that id.
+    if (
+      !("method" in message) &&
+      "id" in message &&
+      typeof message.id === "string" &&
+      internalInitIds.has(message.id)
+    ) {
+      log("Dropped a late initialize response to the bridge's own reconnect handshake");
+      return;
+    }
     stdio.send(message).catch((err) => log(`Failed to forward to stdio: ${err}`));
   }
 
@@ -799,6 +850,7 @@ export function createBridge(config: BridgeConfig) {
 
       // 5. MCP initialize handshake (bridge-internal, not forwarded to Claude Code)
       const initId = `bridge-init-${Date.now()}`;
+      internalInitIds.add(initId);
 
       const initResponse = await new Promise<JSONRPCMessage>(
         (resolve, reject) => {
