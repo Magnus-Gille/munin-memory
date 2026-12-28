@@ -16,6 +16,7 @@
  *   munin-admin classification audit [namespace-prefix]
  *   munin-admin analytics overwrites [--days <n>]
  *   munin-admin doctor run
+ *   munin-admin testing purge [namespace] [--confirm]
  *
  * Global flags:
  *   --db <path>     Database path. Precedence: --db > MUNIN_MEMORY_DB_PATH
@@ -31,6 +32,7 @@ import { hashTokenForStorage } from "./token-hash.js";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { describeDoctorFailure, runDoctorChecks } from "./doctor.js";
+import { purgeTestingNamespaces } from "./testing-purge.js";
 import { buildOverwriteReport } from "./overwrite-report.js";
 import { pathToFileURL } from "node:url";
 import { deriveClientSecretWrapKey, rewrapClientSecrets } from "./oauth.js";
@@ -1133,6 +1135,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.set("--dry-run", "true");
     } else if (arg === "--purge") {
       flags.set("--purge", "true");
+    } else if (arg === "--confirm") {
+      flags.set("--confirm", "true");
     } else if (flagsWithValues.has(arg)) {
       const next = args[i + 1];
       if (next === undefined || next.startsWith("--")) {
@@ -1191,6 +1195,9 @@ Usage:
       Write, read back and search for a random phrase as every active principal, then
       undo it. Names the first step that fails; exit 1 on failure. Semantic search is
       only covered by the running server's own self-test.
+  munin-admin testing purge [testing/<name>] [--confirm]
+      Delete state entries and logs below testing/ (or one subtree of it). Without
+      --confirm it only lists what would go. Other namespaces are refused.
   munin-admin oauth-clients list [--principal <principal-id>]
   munin-admin oauth-clients remove <oauth-client-id> [--purge]
   munin-admin oauth-clients clear <principal-id>
@@ -2008,7 +2015,7 @@ function handleBearerRevoke(
 // Main
 // ---------------------------------------------------------------------------
 
-const VALID_RESOURCES = new Set(["principals", "oauth-clients", "classification", "bearer", "analytics", "doctor"]);
+const VALID_RESOURCES = new Set(["principals", "oauth-clients", "classification", "bearer", "analytics", "doctor", "testing"]);
 
 const RESOURCE_COMMANDS: Record<string, string> = {
   "oauth-clients": "list, remove, clear, rewrap-secrets",
@@ -2016,15 +2023,16 @@ const RESOURCE_COMMANDS: Record<string, string> = {
   "bearer": "list, rotate, revoke",
   "analytics": "overwrites",
   "doctor": "run",
+  "testing": "purge",
   "principals": "list, show, add, revoke, update, rotate-token, test",
 };
 
 function validateResourceAndCommand(parsed: ParsedArgs): void {
   if (!VALID_RESOURCES.has(parsed.resource ?? "")) {
     if (!parsed.resource) {
-      console.error("Missing resource. Expected: munin-admin principals|classification|oauth-clients|bearer|analytics|doctor <command>");
+      console.error("Missing resource. Expected: munin-admin principals|classification|oauth-clients|bearer|analytics|doctor|testing <command>");
     } else {
-      console.error(`Unknown resource: ${parsed.resource}. Expected: principals, classification, oauth-clients, bearer, analytics, or doctor`);
+      console.error(`Unknown resource: ${parsed.resource}. Expected: principals, classification, oauth-clients, bearer, analytics, doctor, or testing`);
     }
     console.error("\nRun 'munin-admin --help' for usage.");
     process.exit(1);
@@ -2150,6 +2158,25 @@ function dispatchDoctor(db: Database.Database, parsed: ParsedArgs): void {
   if (report.status !== "pass") process.exitCode = 1;
 }
 
+function dispatchTesting(db: Database.Database, parsed: ParsedArgs): void {
+  if (parsed.command !== "purge") {
+    console.error(`Unknown testing command: ${parsed.command}`);
+    console.error("\nRun 'munin-admin --help' for usage.");
+    process.exit(1);
+  }
+  const result = purgeTestingNamespaces(db, parsed.positionals[0], parsed.flags.has("--confirm"));
+  if (parsed.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  for (const row of result.namespaces) {
+    console.log(`${result.deleted ? "Deleted" : "Would delete"} ${row.namespace}: ${row.state_entries} state, ${row.logs} log`);
+  }
+  for (const row of result.skipped) console.log(`Skipped ${row.namespace}: ${row.reason}`);
+  if (result.namespaces.length === 0 && result.skipped.length === 0) console.log("Nothing to delete.");
+  else if (!result.deleted) console.log("\nNothing was deleted. Repeat with --confirm to delete.");
+}
+
 function dispatchPrincipals(
   db: Database.Database,
   parsed: ParsedArgs,
@@ -2201,6 +2228,9 @@ function dispatchPrincipals(
 }
 
 export function rejectMisplacedDryRun(parsed: ParsedArgs): void {
+  if (parsed.flags.has("--confirm") && parsed.resource !== "testing") {
+    throw new Error("--confirm is only supported by 'testing purge'.");
+  }
   if (parsed.flags.has("--dry-run") && !(parsed.resource === "oauth-clients" && parsed.command === "rewrap-secrets")) {
     throw new Error("--dry-run is only supported by 'oauth-clients rewrap-secrets'.");
   }
@@ -2259,6 +2289,8 @@ function main(): void {
       dispatchAnalytics(db, parsed);
     } else if (parsed.resource === "doctor") {
       dispatchDoctor(db, parsed);
+    } else if (parsed.resource === "testing") {
+      dispatchTesting(db, parsed);
     } else {
       dispatchPrincipals(db, parsed);
     }
