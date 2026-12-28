@@ -89,7 +89,7 @@ function getCaseBlock(toolName: string): string {
   const remainder = TOOLS_SOURCE.slice(start + marker.length);
   const nextCaseMatch = remainder.match(/\n\s+case "([^"]+)": \{/);
   const end = nextCaseMatch
-    ? start + marker.length + nextCaseMatch.index
+    ? start + marker.length + nextCaseMatch.index!
     : TOOLS_SOURCE.length;
 
   return TOOLS_SOURCE.slice(start, end);

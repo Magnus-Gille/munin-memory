@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
-import { existsSync, unlinkSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, unlinkSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DeviceState,

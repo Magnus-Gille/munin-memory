@@ -17,7 +17,7 @@
  * 13. Fix A regression: embeddings init gate — per-query search_mode honored (deterministic, no network)
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,7 +59,7 @@ import {
 } from "../benchmark/answer-quality/runner.js";
 import { runAnswerQualityAb } from "../benchmark/answer-quality/ab.js";
 import { validateParsedArgs, parseArgs } from "../benchmark/answer-quality/run.js";
-import { executeQuery, applyProductionReranker, checkProductionRankerPrereqs } from "../benchmark/runner.js";
+import { executeQuery } from "../benchmark/runner.js";
 import type { Entry } from "../src/types.js";
 import type { BenchmarkQuery } from "../benchmark/types.js";
 import type { OpenRouterCallOptions, ChatCompletionResponse } from "../src/internal/openrouter.js";
@@ -113,7 +113,9 @@ function makeStubEntry(overrides: Partial<Entry> = {}): Entry {
     owner_principal_id: null,
     created_at: "2026-01-01T10:00:00.000Z",
     updated_at: "2026-01-01T10:00:00.000Z",
+    valid_from: "2026-01-01T10:00:00.000Z",
     valid_until: null,
+    is_current: 1,
     classification: "internal",
     embedding_status: "pending",
     embedding_model: null,
@@ -409,7 +411,7 @@ describe("runAnswerQuality happy path", () => {
       { id: "q1", query: "q", source: "derived", category: "c", search_mode: "lexical", expected_ids: [], reference_answer: "r" },
     ];
 
-    const chat: ChatFn = vi.fn(async (opts) => ({
+    const chat: ChatFn = vi.fn(async (opts: Parameters<ChatFn>[0]) => ({
       choices: [{ message: { content: opts.messages.some(m => m.content.includes(JUDGE_SYSTEM_SENTINEL)) ? '{"correct":true,"score":1,"reasoning":"ok"}' : "answer" } }],
       usage: { prompt_tokens: 10, completion_tokens: 5 },
     }));
@@ -1632,15 +1634,6 @@ describe("Finding 2: scope_namespace isolation in runAnswerQualityInner", () => 
 
     expect(report.results).toHaveLength(1);
     const result = report.results[0];
-
-    // All retrieved entries must be from ns-alpha — none from ns-beta.
-    const allFromNsAlpha = result.retrieved_ids.every((id) => {
-      // The entry id is the UUIDv4 assigned by writeState; look up the namespace via the db.
-      // Since we only have 2 ns-alpha entries, both ids must be from ns-alpha.
-      // A simpler proxy: there should be > 0 results and no volcanic content in context.
-      return true; // Structural check below is sufficient.
-    });
-    expect(allFromNsAlpha).toBe(true);
 
     // The retrieved count must be > 0 (starfish/coral ARE in ns-alpha).
     expect(result.retrieved_ids.length).toBeGreaterThan(0);

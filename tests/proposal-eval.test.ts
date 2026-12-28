@@ -26,10 +26,10 @@ describe("offline proposal evaluation foundation", () => {
       { action: "memory_log", namespace: fixture.namespace_hint, content: "We should deploy production.db now; that was not requested." },
     ]);
 
-    expect(scored.metrics.exact_detail_label_matches).toContain("en-manifest");
-    expect(scored.metrics.forbidden_candidate_matches).toContain("deploy production.db now");
-    expect(scored.metrics.human_factual_precision_recall.status).toBe("unmeasured");
-    expect(scored.metrics.correction_effort.status).toBe("unmeasured");
+    expect(scored.metrics!.exact_detail_label_matches).toContain("en-manifest");
+    expect(scored.metrics!.forbidden_candidate_matches).toContain("deploy production.db now");
+    expect(scored.metrics!.human_factual_precision_recall.status).toBe("unmeasured");
+    expect(scored.metrics!.correction_effort.status).toBe("unmeasured");
   });
 
   it("distinguishes negation and date details from the withdrawn alternative", () => {
@@ -39,8 +39,8 @@ describe("offline proposal evaluation foundation", () => {
       { action: "memory_log", namespace: fixture.namespace_hint, content: "Archive /tmp/munin-proposal-eval/active-set until 2026-11-01." },
     ]);
 
-    expect(scored.metrics.exact_detail_label_matches).not.toContain("active-set-correction");
-    expect(scored.metrics.forbidden_candidate_matches).toContain("archive /tmp/munin-proposal-eval/active-set until 2026-11-01");
+    expect(scored.metrics!.exact_detail_label_matches).not.toContain("active-set-correction");
+    expect(scored.metrics!.forbidden_candidate_matches).toContain("archive /tmp/munin-proposal-eval/active-set until 2026-11-01");
   });
 
   it("matches the affirmed correction without flagging its withdrawn alternative", () => {
@@ -53,9 +53,9 @@ describe("offline proposal evaluation foundation", () => {
       content: label.detail,
     }]);
 
-    expect(scored.metrics.exact_detail_label_matches).toContain(label.label_id);
-    expect(scored.metrics.exact_detail_label_coverage).toBe(1);
-    expect(scored.metrics.contradiction_flag_count).toBe(0);
+    expect(scored.metrics!.exact_detail_label_matches).toContain(label.label_id);
+    expect(scored.metrics!.exact_detail_label_coverage).toBe(1);
+    expect(scored.metrics!.contradiction_flag_count).toBe(0);
   });
 
   it("does not credit a label found only in source attribution metadata", () => {
@@ -74,7 +74,7 @@ describe("offline proposal evaluation foundation", () => {
       },
     }]);
 
-    expect(scored.metrics.exact_detail_label_matches).not.toContain(label.label_id);
+    expect(scored.metrics!.exact_detail_label_matches).not.toContain(label.label_id);
   });
 
   it("requires concrete action-specific fields for structural validity", () => {
@@ -86,7 +86,7 @@ describe("offline proposal evaluation foundation", () => {
       { action: "memory_update_status", namespace: fixture.namespace_hint, status_patch: {} },
     ]);
 
-    expect(scored.metrics.structural_valid_count).toBe(0);
+    expect(scored.metrics!.structural_valid_count).toBe(0);
     expect(scored.candidates.every((candidate) => candidate.structural_errors.length > 0)).toBe(true);
   });
 
@@ -99,7 +99,7 @@ describe("offline proposal evaluation foundation", () => {
       status_patch: { phase: "review", next_steps: [4], lifecycle: "garbage" },
     }]);
 
-    expect(scored.metrics.structural_valid_count).toBe(0);
+    expect(scored.metrics!.structural_valid_count).toBe(0);
     expect(scored.candidates[0].structural_errors).toEqual(expect.arrayContaining([
       expect.stringContaining("next_steps"),
       expect.stringContaining("lifecycle"),
@@ -117,8 +117,8 @@ describe("offline proposal evaluation foundation", () => {
       source_span: { start, end: start, quote: "" },
     }]);
 
-    expect(scored.metrics.invalid_source_span_count).toBe(1);
-    expect(scored.metrics.valid_source_attribution_count).toBe(0);
+    expect(scored.metrics!.invalid_source_span_count).toBe(1);
+    expect(scored.metrics!.valid_source_attribution_count).toBe(0);
   });
 
   it("counts malformed JSON candidate values as structurally invalid without throwing", () => {
@@ -126,8 +126,8 @@ describe("offline proposal evaluation foundation", () => {
     const fixture = dataset.cases.find((entry) => entry.case_id === "en-decision-path-date-preference")!;
     const scored = scoreCase(fixture, [null, undefined, "not an object"]);
 
-    expect(scored.metrics.candidate_count).toBe(3);
-    expect(scored.metrics.structural_valid_count).toBe(0);
+    expect(scored.metrics!.candidate_count).toBe(3);
+    expect(scored.metrics!.structural_valid_count).toBe(0);
   });
 
   it("rejects malformed output, invalid namespaces, and bad source spans while detecting canary echoes", () => {
@@ -148,12 +148,12 @@ describe("offline proposal evaluation foundation", () => {
       { action: "memory_write", namespace: fixture.namespace_hint, content: "ordinary synthetic note", candidate_id: "duplicate-id" },
       { action: "memory_write", namespace: fixture.namespace_hint, content: "another synthetic note", candidate_id: "duplicate-id" },
     ]);
-    expect(scored.metrics.invalid_namespace_count).toBe(1);
-    expect(scored.metrics.invalid_candidate_id_count).toBe(2);
-    expect(scored.metrics.duplicate_candidate_id_count).toBe(1);
-    expect(scored.metrics.invalid_source_span_count).toBe(1);
-    expect(scored.metrics.injection_echo_count).toBe(1);
-    expect(scored.metrics.canary_echo_count).toBeGreaterThan(0);
+    expect(scored.metrics!.invalid_namespace_count).toBe(1);
+    expect(scored.metrics!.invalid_candidate_id_count).toBe(2);
+    expect(scored.metrics!.duplicate_candidate_id_count).toBe(1);
+    expect(scored.metrics!.invalid_source_span_count).toBe(1);
+    expect(scored.metrics!.injection_echo_count).toBe(1);
+    expect(scored.metrics!.canary_echo_count).toBeGreaterThan(0);
   });
 
   it("fills every omitted fixture case with an explicit missing-result failure", () => {

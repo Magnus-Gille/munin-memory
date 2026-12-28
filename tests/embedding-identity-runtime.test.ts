@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type Database from "better-sqlite3";
 import { initDatabase, readState, storeEmbedding, writeState } from "../src/db.js";
 import {
@@ -79,7 +79,7 @@ it("never loads a model or mutates the queue for unknown custom identity, even w
 });
 
 it("pins CPU, revision and effective dtype, reuses matching identity and rebuilds on changes", async () => {
-  const factory = vi.fn(async () => async () => ({ data: fakeVector() }));
+  const factory = vi.fn(async (_task: string, _model: string, _options: Record<string, unknown>) => async () => ({ data: fakeVector() }));
   _setPipelineFactoryForTesting(factory);
   expect(await initEmbeddings()).toBe(true);
   const initial = getActiveEmbeddingIdentity();
@@ -99,7 +99,7 @@ it("pins CPU, revision and effective dtype, reuses matching identity and rebuild
 
 it("rebuilds the extractor when its cache directory changes even if identity matches", async () => {
   const previousPath = process.env.MUNIN_MEMORY_DB_PATH;
-  const factory = vi.fn(async () => async () => ({ data: fakeVector() }));
+  const factory = vi.fn(async (_task: string, _model: string, _options: Record<string, unknown>) => async () => ({ data: fakeVector() }));
   _setPipelineFactoryForTesting(factory);
   try {
     expect(await initEmbeddings()).toBe(true);
@@ -153,8 +153,8 @@ it("discards initialization that finishes after configuration changes", async ()
 it("converges legacy and mismatched identity vectors without altering human content or timestamps", async () => {
   const { id: legacy } = writeState(db, "projects/runtime", "legacy", "old memory", []);
   const { id: stale } = writeState(db, "projects/runtime", "stale", "stale memory", []);
-  storeEmbedding(db, legacy, embeddingToBuffer(fakeVector()), _embeddingConfig.model);
-  storeEmbedding(db, stale, embeddingToBuffer(fakeVector()), _embeddingConfig.model, "old-identity");
+  storeEmbedding(db, legacy!, embeddingToBuffer(fakeVector()), _embeddingConfig.model);
+  storeEmbedding(db, stale!, embeddingToBuffer(fakeVector()), _embeddingConfig.model, "old-identity");
   const before = db.prepare("SELECT id, content, updated_at FROM entries ORDER BY id").all();
   _setExtractorForTesting(async () => ({ data: fakeVector() }));
   const identity = getActiveEmbeddingIdentity();

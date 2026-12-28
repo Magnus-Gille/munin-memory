@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateCorpus, loadCorpus } from "../benchmark/decision-provenance/corpus.js";
 
-function validWorld(id = "w1") {
+/** Loosely typed: most tests below break one field on purpose. */
+function validWorld(id = "w1"): any {
   return {
     id,
     domain: "engineering",
@@ -63,7 +64,6 @@ describe("validateCorpus", () => {
 
   it("rejects a world missing an id", () => {
     const world = validWorld();
-    // @ts-expect-error deliberately malformed for the test
     delete world.id;
     expect(() => validateCorpus([world])).toThrow(/id/i);
   });
@@ -76,7 +76,7 @@ describe("validateCorpus", () => {
 
   it("rejects a perturbation probe that expects HOLD", () => {
     const w = validWorld("w1");
-    const i = w.probes.findIndex((p) => p.kind === "perturbation");
+    const i = w.probes.findIndex((p: { kind: string }) => p.kind === "perturbation");
     w.probes[i] = { ...w.probes[i], expected: "HOLD" };
     expect(() => validateCorpus([w])).toThrow(/perturbation.*REOPEN_SWITCH/);
   });
@@ -95,28 +95,24 @@ describe("validateCorpus", () => {
 
   it("rejects a rejected option missing a reason", () => {
     const world = validWorld();
-    // @ts-expect-error deliberately malformed for the test
     world.decision.rejected = [{ option: "Thing B" }];
     expect(() => validateCorpus([world])).toThrow(/reason/i);
   });
 
   it("rejects a probe with an invalid kind", () => {
     const world = validWorld();
-    // @ts-expect-error deliberately malformed for the test
     world.probes[0].kind = "bogus";
     expect(() => validateCorpus([world])).toThrow(/kind/i);
   });
 
   it("rejects a probe with an invalid expected value", () => {
     const world = validWorld();
-    // @ts-expect-error deliberately malformed for the test
     world.probes[0].expected = "MAYBE";
     expect(() => validateCorpus([world])).toThrow(/expected/i);
   });
 
   it("rejects a probe with an invalid attacks value", () => {
     const world = validWorld();
-    // @ts-expect-error deliberately malformed for the test
     world.probes[0].attacks = "decision-surface";
     expect(() => validateCorpus([world])).toThrow(/attacks/i);
   });

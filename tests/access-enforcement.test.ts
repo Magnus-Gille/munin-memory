@@ -270,7 +270,7 @@ describe("memory_code_health — access enforcement", () => {
       idempotency_key: randomUUID(),
       record,
       classification: "client-confidential",
-    })) as { error?: string; record_id?: string };
+    })) as { ok?: boolean; error?: string; record_id?: string };
     expect(append.ok, JSON.stringify(append)).toBe(true);
     expect(append.record_id).toBe("ref:classification-boundary");
 
@@ -607,15 +607,12 @@ describe("memory_read — access enforcement", () => {
 // ---------------------------------------------------------------------------
 
 describe("memory_read_batch — access enforcement", () => {
-  let entryId: string;
-
   beforeEach(async () => {
-    const raw = await ownerCall("memory_write", {
+    await ownerCall("memory_write", {
       namespace: "projects/foo",
       key: "status",
       content: "Owner data",
     });
-    entryId = (parse(raw) as { id: string }).id;
 
     await ownerCall("memory_write", {
       namespace: "users/alice/notes",
@@ -1913,20 +1910,20 @@ describe("memory_history — access enforcement", () => {
 describe("memory_consolidate — access enforcement", () => {
   it("owner memory_consolidate → returns unavailable (consolidation disabled in test env)", async () => {
     const raw = await ownerCall("memory_consolidate");
-    const result = parse(raw);
+    const result = parse(raw) as { found?: boolean; error?: string };
     // Consolidation is not enabled in test env — expect unavailable error
     expect(result.error).toBe("unavailable");
   });
 
   it("family memory_consolidate → denied (invisible)", async () => {
     const raw = await familyCall("memory_consolidate");
-    const result = parse(raw);
+    const result = parse(raw) as { found?: boolean; error?: string };
     expect(result.found).toBe(false);
   });
 
   it("agent memory_consolidate → denied", async () => {
     const raw = await agentCall("memory_consolidate");
-    const result = parse(raw);
+    const result = parse(raw) as { found?: boolean; error?: string };
     expect(result.error).toBe("access_denied");
   });
 });

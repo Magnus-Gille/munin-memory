@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import Database from "better-sqlite3";
 import { unlinkSync, existsSync } from "node:fs";
 import { initDatabase } from "../src/db.js";
-import { MuninOAuthProvider, MuninClientsStore, type ExtendedAuthInfo } from "../src/oauth.js";
+import { MuninOAuthProvider, type ExtendedAuthInfo } from "../src/oauth.js";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { createTestStorage } from "./helpers/test-storage.js";
 
@@ -31,7 +31,7 @@ function makeTestClient(overrides: Partial<OAuthClientInformationFull> = {}): OA
     client_secret: "test-client-secret",
     client_id_issued_at: Math.floor(Date.now() / 1000),
     client_secret_expires_at: Math.floor(Date.now() / 1000) + 86400,
-    redirect_uris: [new URL("http://localhost:3000/callback")],
+    redirect_uris: ["http://localhost:3000/callback"],
     client_name: "Test Client",
     token_endpoint_auth_method: "client_secret_post",
     grant_types: ["authorization_code", "refresh_token"],
@@ -80,7 +80,7 @@ describe("MuninClientsStore", () => {
     expect(retrieved!.client_id).toBe("test-client-id");
     expect(retrieved!.client_name).toBe("Test Client");
     expect(retrieved!.redirect_uris).toHaveLength(1);
-    expect(retrieved!.redirect_uris[0].toString()).toBe("http://localhost:3000/callback");
+    expect(retrieved!.redirect_uris[0]).toBe("http://localhost:3000/callback");
   });
 
   it("encrypts confidential client secrets at rest", async () => {

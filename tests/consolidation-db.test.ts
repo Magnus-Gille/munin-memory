@@ -183,6 +183,7 @@ describe("getNamespacesNeedingConsolidation — with prior consolidation checkpo
       synthesis_model: "claude-haiku-3-5",
       synthesis_token_count: null,
       run_duration_ms: null,
+      drain_in_progress: 0,
     });
 
     // Insert 3 new logs after checkpoint
@@ -210,6 +211,7 @@ describe("getNamespacesNeedingConsolidation — with prior consolidation checkpo
       synthesis_model: "claude-haiku-3-5",
       synthesis_token_count: null,
       run_duration_ms: null,
+      drain_in_progress: 0,
     });
 
     // Only 2 new logs — below threshold
@@ -382,6 +384,7 @@ describe("getConsolidationMetadata / upsertConsolidationMetadata", () => {
       synthesis_model: "claude-haiku-3-5",
       synthesis_token_count: 1234,
       run_duration_ms: 5000,
+      drain_in_progress: 0,
     });
 
     const meta = getConsolidationMetadata(db, "projects/theta");
@@ -406,6 +409,7 @@ describe("getConsolidationMetadata / upsertConsolidationMetadata", () => {
       synthesis_model: "claude-haiku-3-5",
       synthesis_token_count: null,
       run_duration_ms: null,
+      drain_in_progress: 0,
     });
 
     const first = getConsolidationMetadata(db, "projects/iota")!;
@@ -423,6 +427,7 @@ describe("getConsolidationMetadata / upsertConsolidationMetadata", () => {
       synthesis_model: "claude-haiku-3-5",
       synthesis_token_count: 2000,
       run_duration_ms: 3000,
+      drain_in_progress: 0,
     });
 
     const second = getConsolidationMetadata(db, "projects/iota")!;
@@ -443,6 +448,7 @@ describe("getConsolidationMetadata / upsertConsolidationMetadata", () => {
       synthesis_model: "claude-haiku-3-5",
       synthesis_token_count: null,
       run_duration_ms: null,
+      drain_in_progress: 0,
     });
 
     const meta = getConsolidationMetadata(db, "projects/kappa")!;

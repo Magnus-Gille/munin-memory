@@ -276,8 +276,7 @@ describe("createBridge liveness", () => {
       onExit,
     });
 
-    // Save the onclose handler from the first transport before reconnect detaches it
-    const firstOnclose = firstTransport!.onclose;
+    expect(firstTransport!.onclose).toBeDefined();
 
     await bridge.reconnect();
 
@@ -311,7 +310,7 @@ describe("createBridge reconnection", () => {
       }),
     });
 
-    const bridge = createBridge({
+    createBridge({
       stdio,
       createHttpTransport: () => {
         transportCount++;
@@ -390,7 +389,7 @@ describe("createBridge reconnection", () => {
       }),
     });
 
-    const bridge = createBridge({
+    createBridge({
       stdio,
       createHttpTransport: () => {
         transportCount++;
@@ -459,7 +458,7 @@ describe("createBridge reconnection", () => {
       }),
     });
 
-    const bridge = createBridge({
+    createBridge({
       stdio,
       createHttpTransport: () => {
         const t = createMockTransport();
@@ -506,7 +505,7 @@ describe("createBridge reconnection", () => {
       }),
     });
 
-    const bridge = createBridge({
+    createBridge({
       stdio,
       createHttpTransport: () => {
         const t = createMockTransport();
@@ -1152,14 +1151,12 @@ describe("createFetchWithTimeout", () => {
   it("aborts the request when the timeout fires", async () => {
     // Use fake timers so we can fast-forward without actually waiting
     vi.useFakeTimers();
-    let capturedSignal: AbortSignal | undefined;
-    let rejectFetch!: (e: unknown) => void;
+    let capturedSignal: AbortSignal | null | undefined;
 
     const mockFetch = vi.fn().mockImplementation(
       (_input: unknown, init: RequestInit) => {
         capturedSignal = init.signal;
         return new Promise<Response>((_, reject) => {
-          rejectFetch = reject;
           init.signal?.addEventListener("abort", () => {
             reject(new DOMException("Aborted", "AbortError"));
           });
@@ -1315,7 +1312,7 @@ describe("createBridge http handlers", () => {
     });
 
     let httpTransport: TransportLike;
-    const bridge = createBridge({
+    createBridge({
       stdio: stdioMock,
       createHttpTransport: () => {
         httpTransport = createMockTransport();

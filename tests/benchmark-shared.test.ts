@@ -59,9 +59,9 @@ describe("populateCorpusEmbeddings", () => {
     const identity = getActiveEmbeddingIdentity();
     expect(identity).not.toBeNull();
     const model = getActiveEmbeddingModel();
-    storeEmbedding(db, legacy.id, embeddingToBuffer(makeVector(0.1)), model);
-    storeEmbedding(db, stale.id, embeddingToBuffer(makeVector(0.1)), model, "old-identity");
-    storeEmbedding(db, matching.id, embeddingToBuffer(makeVector(0.2)), model, identity!);
+    storeEmbedding(db, legacy.id!, embeddingToBuffer(makeVector(0.1)), model);
+    storeEmbedding(db, stale.id!, embeddingToBuffer(makeVector(0.1)), model, "old-identity");
+    storeEmbedding(db, matching.id!, embeddingToBuffer(makeVector(0.2)), model, identity!);
     db.prepare(
       "UPDATE entries SET embedding_status='generated', embedding_model=?, embedding_identity=? WHERE id=?",
     ).run(model, identity, missing.id);
@@ -99,7 +99,7 @@ describe("populateCorpusEmbeddings", () => {
     const dbPath = makeDbPath();
     const db = initDatabase(dbPath);
     const row = writeState(db, "benchmarks/test", "legacy", "legacy vector", []);
-    storeEmbedding(db, row.id, embeddingToBuffer(makeVector(0.1)), "legacy-model");
+    storeEmbedding(db, row.id!, embeddingToBuffer(makeVector(0.1)), "legacy-model");
     db.close();
 
     _setExtractorForTesting(async () => ({ data: makeVector(0.25) }));

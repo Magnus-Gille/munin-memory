@@ -287,6 +287,7 @@ describe("LongMemEval message-boundary artifact", () => {
           changed = true;
           writeFileSync(rawPath, Buffer.concat([initialRaw, Buffer.from(" ")]));
         }
+        return this;
       });
       try {
         expect(() => prepareMessageBoundariesCli(["--raw", rawPath, "--snapshot", snapshotPath, "--out", outPath], pinnedRawHash))
@@ -325,6 +326,7 @@ describe("LongMemEval message-boundary artifact", () => {
           created = true;
           writeFileSync(walPath, "created during preparation");
         }
+        return this;
       });
       try {
         expect(() => prepareMessageBoundariesCli(["--raw", rawPath, "--snapshot", snapshotPath, "--out", outPath], pinnedRawHash))

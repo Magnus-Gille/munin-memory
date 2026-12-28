@@ -284,7 +284,7 @@ describe("compact response mode", () => {
 });
 
 describe("compactToolResponseText", () => {
-  const alice: AccessContext = { ...ownerContext(), principalId: "alice", principalType: "user" } as AccessContext;
+  const alice: AccessContext = { ...ownerContext(), principalId: "alice", principalType: "family" };
 
   it("keeps provenance that names another principal", () => {
     const text = JSON.stringify({

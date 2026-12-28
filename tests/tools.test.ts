@@ -28,7 +28,7 @@ import {
 } from "../src/security.js";
 import { ownerContext } from "../src/access.js";
 import type { AccessContext } from "../src/access.js";
-import { _setApiKey, _consolidationConfig, resetConsolidationCircuitBreaker, getConsolidationHealth, _resetHealthState } from "../src/consolidation.js";
+import { _setApiKey, _consolidationConfig, resetConsolidationCircuitBreaker, _resetHealthState } from "../src/consolidation.js";
 import { _embeddingConfig, isEmbeddingCircuitBreakerTripped, getActiveEmbeddingDtype, _forceCircuitBreakerTrippedForTesting, resetCircuitBreaker } from "../src/embeddings.js";
 import { LIFECYCLE_TAGS } from "../src/internal/retrieval-shared.js";
 import type { LibrarianRuntimeConfig } from "../src/librarian.js";
@@ -5267,7 +5267,7 @@ describe("memory_query", () => {
       const hidden: string[] = [];
       for (let i = 0; i < 400; i++) {
         const created = writeState(db, `private/trunc-hidden/item-${String(i).padStart(3, "0")}`, "item", `scopedtok hidden ${i}`, ["topic:scoped-trunc"]);
-        hidden.push(created.id);
+        hidden.push(created.id!);
       }
       const readerCall = makeContextCallTool({
         principalId: "agent:trunc-reader",
@@ -5412,7 +5412,7 @@ describe("memory_query", () => {
         }
         const blockedIds: string[] = [];
         for (let i = 0; i < 3; i++) {
-          blockedIds.push(writeState(db, `projects/inject-cap-blocked-${i}`, "status", `Waiting on vendor ${i}.`, ["blocked"]).id);
+          blockedIds.push(writeState(db, `projects/inject-cap-blocked-${i}`, "status", `Waiting on vendor ${i}.`, ["blocked"]).id!);
         }
 
         const { pages, ids } = await collectAllPages(callTool, {
@@ -7756,6 +7756,7 @@ describe("synthesis freshness metadata", () => {
       synthesis_model: "test-model",
       synthesis_token_count: 800,
       run_duration_ms: 500,
+      drain_in_progress: 0,
     });
 
     const raw = await callTool("memory_orient", { detail: "standard" });
@@ -7840,6 +7841,7 @@ describe("synthesis freshness metadata", () => {
       synthesis_model: "test-model",
       synthesis_token_count: 400,
       run_duration_ms: 300,
+      drain_in_progress: 0,
     });
 
     const raw = await callTool("memory_read", { namespace: "projects/read-synth", key: "synthesis" });
@@ -11800,7 +11802,7 @@ describe("tag canonicalization (memory_write)", () => {
       content: "Likes vim",
       tags: ["done"],
     });
-    const result = parseToolResponse(raw) as { warnings?: string[] };
+    expect(parseToolResponse(raw)).toMatchObject({ ok: true });
     // Tags should NOT be canonicalized for non-tracked writes
     const readRaw = await callTool("memory_read", { namespace: "people/alice", key: "prefs" });
     const readResult = parseToolResponse(readRaw) as { tags: string[] };
@@ -12659,7 +12661,7 @@ describe("memory_status", () => {
       {
         principalId: "agent:test",
         principalType: "agent",
-        namespaceRules: [],
+        accessibleNamespaces: [],
       },
       undefined,
       {
@@ -12704,7 +12706,7 @@ describe("memory_status", () => {
     const agentCtx: AccessContext = {
       principalId: "agent:test",
       principalType: "agent",
-      namespaceRules: [],
+      accessibleNamespaces: [],
     };
     const agentServer = new Server(
       { name: "test-munin-agent", version: "0.0.1" },
@@ -12880,7 +12882,7 @@ describe("memory_status", () => {
     const agentCtx: AccessContext = {
       principalId: "agent:test",
       principalType: "agent",
-      namespaceRules: [],
+      accessibleNamespaces: [],
     };
     const agentCall = makeContextCallTool(agentCtx);
 
@@ -13653,7 +13655,7 @@ describe("memory_health", () => {
       synthesis_model: "test-model",
       synthesis_token_count: 100,
       run_duration_ms: 200,
-      drain_in_progress: false,
+      drain_in_progress: 0,
     });
     upsertConsolidationMetadata(db, {
       namespace: "projects/other",
@@ -13663,7 +13665,7 @@ describe("memory_health", () => {
       synthesis_model: "test-model",
       synthesis_token_count: 100,
       run_duration_ms: 400,
-      drain_in_progress: false,
+      drain_in_progress: 0,
     });
     const raw = await callTool("memory_health", {});
     const result = parseToolResponse(raw) as Record<string, unknown>;
@@ -13797,7 +13799,7 @@ describe("memory_health", () => {
     const agentCtx: AccessContext = {
       principalId: "agent:test",
       principalType: "agent",
-      namespaceRules: [],
+      accessibleNamespaces: [],
     };
     const agentCall = makeContextCallTool(agentCtx);
     const raw = await agentCall("memory_health", {});
@@ -13816,7 +13818,7 @@ describe("memory_health", () => {
     const familyCtx: AccessContext = {
       principalId: "principal:alice",
       principalType: "family",
-      namespaceRules: [{ pattern: "shared/*", permissions: "rw" }],
+      accessibleNamespaces: [{ pattern: "shared/*", permissions: "rw" }],
     };
     const familyCall = makeContextCallTool(familyCtx);
     const raw = await familyCall("memory_health", {});

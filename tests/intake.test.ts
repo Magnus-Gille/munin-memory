@@ -269,7 +269,7 @@ describe("advisory intake evaluator", () => {
     const namespace = "projects/intake-sentinel";
     const ids: string[] = [];
     for (let index = 0; index < 102; index += 1) {
-      ids.push(writeState(db, namespace, `candidate-${index}`, `Candidate ${index} has durable useful content.`, [], "owner").id);
+      ids.push(writeState(db, namespace, `candidate-${index}`, `Candidate ${index} has durable useful content.`, [], "owner").id!);
     }
 
     const sample = getNamespaceEntriesForIntake(

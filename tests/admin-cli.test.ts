@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -26,9 +26,6 @@ import {
   parseClassification,
   parseExpiresAt,
   parseArgs,
-  type AddPrincipalOpts,
-  type BearerScope,
-  type BearerTokenSummary,
 } from "../src/admin-cli.js";
 import { writeState } from "../src/db.js";
 

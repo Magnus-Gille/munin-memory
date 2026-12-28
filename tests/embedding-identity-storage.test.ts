@@ -90,30 +90,30 @@ describe("vector identity", () => {
     expect(vecLoaded()).toBe(true);
     const { id } = entry("store");
     const before = humanRows(db);
-    storeEmbedding(db, id, vector(1), MODEL, IDENTITY);
+    storeEmbedding(db, id!, vector(1), MODEL, IDENTITY);
     expect(readState(db, "projects/identity", "store")).toMatchObject({ embedding_status: "generated", embedding_model: MODEL, embedding_identity: IDENTITY });
     expect(humanRows(db)).toEqual(before);
     // A failed vec insert must preserve both the old vector and its metadata.
-    expect(() => storeEmbedding(db, id, Buffer.alloc(3), MODEL, OTHER)).toThrow();
+    expect(() => storeEmbedding(db, id!, Buffer.alloc(3), MODEL, OTHER)).toThrow();
     expect(readState(db, "projects/identity", "store")).toMatchObject({ embedding_identity: IDENTITY });
     expect(db.prepare("SELECT count(*) AS n FROM entries_vec WHERE entry_id=?").get(id)).toEqual({ n: 1 });
     writeState(db, "projects/identity", "store", "overwritten human content", []);
     expect(readState(db, "projects/identity", "store")).toMatchObject({ embedding_model: null, embedding_identity: null, embedding_status: "pending" });
-    storeEmbedding(db, id, vector(1), MODEL, IDENTITY);
-    patchState(db, "projects/identity", "store", { append: "patch" });
+    storeEmbedding(db, id!, vector(1), MODEL, IDENTITY);
+    patchState(db, "projects/identity", "store", { content_append: "patch" });
     expect(readState(db, "projects/identity", "store")).toMatchObject({ embedding_model: null, embedding_identity: null, embedding_status: "pending" });
-    storeEmbedding(db, id, vector(1), MODEL);
+    storeEmbedding(db, id!, vector(1), MODEL);
     expect(readState(db, "projects/identity", "store")).toMatchObject({ embedding_identity: null });
   });
 
   it("does not recreate vectors for corrected or deleted entries", () => {
     for (const removed of ["corrected", "deleted"]) {
       const { id } = entry(removed);
-      storeEmbedding(db, id, vector(1), MODEL, IDENTITY);
+      storeEmbedding(db, id!, vector(1), MODEL, IDENTITY);
       if (removed === "corrected") db.prepare("UPDATE entries SET is_current=0 WHERE id=?").run(id);
       else db.prepare("DELETE FROM entries WHERE id=?").run(id);
       const before = humanRows(db);
-      storeEmbedding(db, id, vector(2), MODEL, OTHER);
+      storeEmbedding(db, id!, vector(2), MODEL, OTHER);
       expect(db.prepare("SELECT count(*) AS n FROM entries_vec WHERE entry_id=?").get(id)).toEqual({ n: 0 });
       expect(humanRows(db)).toEqual(before);
     }
@@ -123,9 +123,9 @@ describe("vector identity", () => {
     const incompatible = entry("incompatible");
     const compatible = entry("compatible");
     const unknown = entry("unknown");
-    storeEmbedding(db, incompatible.id, vector(0), MODEL, OTHER);
-    storeEmbedding(db, compatible.id, vector(2), MODEL, IDENTITY);
-    storeEmbedding(db, unknown.id, vector(0), MODEL);
+    storeEmbedding(db, incompatible.id!, vector(0), MODEL, OTHER);
+    storeEmbedding(db, compatible.id!, vector(2), MODEL, IDENTITY);
+    storeEmbedding(db, unknown.id!, vector(0), MODEL);
     for (const queryEmbeddingModel of [MODEL, undefined]) {
       const options = { queryEmbedding: vector(0), queryEmbeddingModel, queryEmbeddingIdentity: IDENTITY, namespace: "projects/identity", exactNamespaceScan, limit: 1 };
       expect(queryEntriesSemanticScored(db, options).map(({ entry }) => entry.id)).toEqual([compatible.id]);

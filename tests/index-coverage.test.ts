@@ -19,7 +19,7 @@
  *   8. extractMethod / extractToolName — edge branches not yet hit
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import Database from "better-sqlite3";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Duplex } from "node:stream";
@@ -129,7 +129,7 @@ function invokeAppWithoutListener(
       return res;
     }) as typeof res.end;
 
-    app.handle(req, res, (error?: unknown) => {
+    (app as unknown as { handle: (req: IncomingMessage, res: ServerResponse, done: (error?: unknown) => void) => void }).handle(req, res, (error?: unknown) => {
       if (error) reject(error);
       else finish();
     });
@@ -424,7 +424,7 @@ describe("getRequestAuthLogContext — additional auth method branches", () => {
       clientId: "principal:agent-abc",
       scopes: [],
       expiresAt: 9999999999,
-      authMethod: "service-token",
+      authMethod: "agent_token",
     };
     const result = getRequestAuthLogContext(auth as unknown as AuthInfo);
     expect(result.authType).toBe("bearer");
@@ -750,6 +750,7 @@ describe("createHttpApp — HTTP app endpoints", () => {
   it("does not let one authenticated caller starve another caller's control plane", async () => {
     const rateLimitConfig = {
       perCallerMax: 3,
+      perCredentialMax: 10,
       globalMax: 10,
       windowMs: 60_000,
       maxCallers: 10,
@@ -1122,7 +1123,7 @@ describe("createHttpApp — /authorize GET identity resolution", () => {
     const { app, oauthProvider } = makeApp(db);
     const clientInfo = (clientId: string) => ({
       client_id: clientId,
-      redirect_uris: [new URL("http://localhost/callback")],
+      redirect_uris: ["http://localhost/callback"],
       client_name: "Consent binding test",
       token_endpoint_auth_method: "none" as const,
       grant_types: ["authorization_code"],
@@ -1191,7 +1192,7 @@ describe("createHttpApp — /authorize GET identity resolution", () => {
     const { app, oauthProvider } = makeApp(db);
     await oauthProvider.clientsStore.registerClient({
       client_id: "delayed-remap-client",
-      redirect_uris: [new URL("http://localhost/callback")],
+      redirect_uris: ["http://localhost/callback"],
       client_name: "Delayed remap test",
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code"],
@@ -1242,7 +1243,7 @@ describe("createHttpApp — /authorize GET identity resolution", () => {
     const { app, oauthProvider } = makeApp(db);
     await oauthProvider.clientsStore.registerClient({
       client_id: "delayed-revoke-client",
-      redirect_uris: [new URL("http://localhost/callback")],
+      redirect_uris: ["http://localhost/callback"],
       client_name: "Delayed revocation test",
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code"],
@@ -1581,7 +1582,7 @@ describe("createHttpApp — failed request log redaction", () => {
       params: { name: "memory_list", arguments: { nested: { value: bodyPayload } } },
     };
 
-    const response = await supertest(app)
+    await supertest(app)
       .post("/mcp")
       .set({
         Authorization: `Bearer ${LEGACY_API_KEY}`,

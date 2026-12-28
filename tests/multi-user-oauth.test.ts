@@ -10,16 +10,14 @@
  * - Identity resolution (resolveConsentIdentity)
  */
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import Database from "better-sqlite3";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { runMigrations, getSchemaVersion, migrations } from "../src/migrations.js";
 import {
   resolveAccessContext,
-  ownerContext,
   canRead,
   canWrite,
-  type NamespaceRule,
 } from "../src/access.js";
 import {
   addPrincipal,

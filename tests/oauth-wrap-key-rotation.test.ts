@@ -20,7 +20,7 @@ function client(id: string, secret: string) {
   return {
     client_id: id,
     client_secret: secret,
-    redirect_uris: [new URL("http://localhost:3000/cb")],
+    redirect_uris: ["http://localhost:3000/cb"],
     token_endpoint_auth_method: "client_secret_post",
     grant_types: ["authorization_code"],
     response_types: ["code"],

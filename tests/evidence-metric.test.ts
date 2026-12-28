@@ -26,10 +26,12 @@ describe("packed entry-ID evidence", () => {
     expect(row.budget.estimated_tokens).toBeLessThanOrEqual(8192);
   });
   it.each([
-    [], [{ ...query, expected_ids: [] }], [{ ...query, expected_ids: undefined, expected_namespaces: ["fixture"] }],
-    [query, query], [{ ...query, id: " " }], [{ ...query, expected_ids: ["gold", "gold"] }],
-    [{ ...query, search_mode: "lexical" }], [{ ...query, query: " " }], [{ ...query, source: undefined }], [{ ...query, source: "invented" }],
-  ])("rejects invalid or absent explicit gold %#", (value) => {
+    { value: [] }, { value: [{ ...query, expected_ids: [] }] }, { value: [{ ...query, expected_ids: undefined, expected_namespaces: ["fixture"] }] },
+    { value: [query, query] }, { value: [{ ...query, id: " " }] }, { value: [{ ...query, expected_ids: ["gold", "gold"] }] },
+    { value: [{ ...query, search_mode: "lexical" }] }, { value: [{ ...query, query: " " }] },
+    { value: [{ ...query, source: undefined }] }, { value: [{ ...query, source: "invented" }] },
+  ])("rejects invalid or absent explicit gold %#", ({ value }) => {
+    expect(validateQueries([query])).toHaveLength(1);
     expect(() => validateQueries(value)).toThrow();
   });
   it("reports partial ID changes without claiming a lost all-gold question", () => {

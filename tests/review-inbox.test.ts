@@ -12,6 +12,7 @@ import {
   listReviewProposals,
   markReviewProposalSuperseded,
   pruneReviewProposals,
+  type ReviewApplyResult,
   type ReviewOperation,
 } from "../src/review-inbox.js";
 
@@ -239,7 +240,7 @@ describe("review proposal lifecycle", () => {
   it("atomically approves once and returns the stored result on duplicate approval", () => {
     const db = initDatabase(":memory:");
     const created = createPending(db);
-    const apply = vi.fn(() => {
+    const apply = vi.fn((): ReviewApplyResult => {
       const result = writeState(
         db,
         "projects/munin-memory",
@@ -252,7 +253,7 @@ describe("review proposal lifecycle", () => {
         { createIfAbsent: true },
       );
       if (result.status === "conflict") {
-        return { outcome: "conflict" as const, code: "target_conflict", detail: result.message };
+        return { outcome: "conflict" as const, code: "target_conflict", detail: result.message ?? "" };
       }
       return {
         outcome: "applied" as const,
@@ -277,12 +278,18 @@ describe("review proposal lifecycle", () => {
       "2026-07-23T10:06:00.000Z",
     );
 
-    expect(first).toMatchObject({ status: "approved", duplicate: false });
+    const stored = readState(db, "projects/munin-memory", "status")!;
+    expect(first).toMatchObject({
+      status: "approved",
+      duplicate: false,
+      applied_entry_id: stored.id,
+      applied_entry_updated_at: stored.updated_at,
+    });
     expect(second).toMatchObject({
       status: "approved",
       duplicate: true,
-      applied_entry_id: first.applied_entry_id,
-      applied_entry_updated_at: first.applied_entry_updated_at,
+      applied_entry_id: stored.id,
+      applied_entry_updated_at: stored.updated_at,
     });
     expect(apply).toHaveBeenCalledTimes(1);
     expect(readState(db, "projects/munin-memory", "status")?.content)
