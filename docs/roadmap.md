@@ -8,7 +8,8 @@ Status: planning baseline as of 2026-07-22, amended 2026-12-26.
 > capture in Phase 2. The review inbox that already shipped stays available.
 > The next steps are proposed in
 > [Direction v4](direction-2026-12/hypotes-v4.md) (Swedish), which the owner has
-> not yet decided on. Whether the household pilot, the five-minute install and
+> not yet decided on. Its log tail was tested on 2026-12-28 and dropped, see the
+> [resumption test](direction-2026-12/resumption-test.md). Whether the household pilot, the five-minute install and
 > the appliance profiles should also pause is an open question for the owner.
 
 This roadmap prioritizes work against Munin's product standard:
