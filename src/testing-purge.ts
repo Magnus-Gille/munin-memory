@@ -35,11 +35,13 @@ function listTestingNamespaces(db: Database.Database, target: string): string[] 
 
 /** Deletes one namespace with the derived rows that a normal delete leaves behind. */
 function deleteNamespace(db: Database.Database, namespace: string, fingerprint: string): void {
+  // Immediate: the delete reads first, and a live server's write in between would
+  // otherwise fail the lock upgrade at once instead of waiting for it.
   db.transaction(() => {
     executeDelete(db, namespace, undefined, "owner", true, fingerprint);
     db.prepare("DELETE FROM cross_references WHERE source_namespace = @namespace OR target_namespace = @namespace").run({ namespace });
     db.prepare("DELETE FROM consolidation_metadata WHERE namespace = ?").run(namespace);
-  })();
+  }).immediate();
 }
 
 /** Without `confirm`, only reports what would be deleted. */

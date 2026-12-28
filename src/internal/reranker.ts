@@ -700,23 +700,29 @@ function rankStructuralFirst(
  * Share of a tracked status's structural lift it may keep: the query terms it
  * contains, relative to the candidate that contains the most (MUNIN-436). A
  * status that merely shares a project name with the query no longer jumps over
- * the entry that answers it. Terms are compared the way the
- * FTS index splits them: without diacritics, and camelCase words also in parts.
+ * the entry that answers it. Terms are compared the way the FTS
+ * index splits them: without diacritics, and camelCase words also in parts.
  * Returns a constant 1 when no candidate contains a query term.
  */
 function trackedStatusLiftShare(entries: Entry[], queryLower: string): (entry: Entry) => number {
-  const fold = (text: string): string => text.normalize("NFD").replace(/\p{M}+/gu, "");
-  const split = (text: string): string[] => splitUnicodeTerms(text).flatMap((term) => term.split(/[-_]+/));
-  const terms = [...new Set(split(queryLower)
+  // Plain ASCII, the common case, has nothing to fold.
+  const fold = (text: string): string => /[^\x00-\x7f]/.test(text) ? text.normalize("NFD").replace(/\p{M}+/gu, "") : text;
+  const terms = new Set(splitUnicodeTerms(queryLower)
+    .flatMap((term) => term.split(/[-_]+/))
     .filter((term) => term.length >= 3 && !RELAXED_QUERY_STOPWORDS.has(term))
-    .map(fold))];
-  if (terms.length === 0 || !entries.some((entry) => isTrackedStatusEntry(entry))) return () => 1;
+    .map(fold));
+  if (terms.size === 0 || !entries.some((entry) => isTrackedStatusEntry(entry))) return () => 1;
 
   const coverage = new Map(entries.map((entry) => {
-    const present = new Set(split(fold(
-      `${entry.namespace} ${entry.key ?? ""} ${entry.tags} ${entry.content} ${splitCamelCaseTokens(entry.content)}`,
-    )));
-    return [entry.id, terms.filter((term) => present.has(term)).length];
+    const found = new Set<string>();
+    const text = fold(`${entry.namespace} ${entry.key ?? ""} ${entry.tags} ${entry.content}`);
+    for (const [word] of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+      const lower = word.toLowerCase();
+      if (terms.has(lower)) found.add(lower);
+      if (lower.slice(1) === word.slice(1)) continue; // no capital inside: nothing to split
+      for (const part of splitCamelCaseTokens(word).toLowerCase().split(" ")) if (terms.has(part)) found.add(part);
+    }
+    return [entry.id, found.size];
   }));
   const best = Math.max(...coverage.values());
   return best === 0 ? () => 1 : (entry) => (coverage.get(entry.id) ?? 0) / best;

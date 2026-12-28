@@ -330,7 +330,8 @@ export function runDoctorChecks(
   // stall the server. Wait briefly, and give up on the whole run when it is held.
   db.pragma(`busy_timeout = ${PROBE_BUSY_TIMEOUT_MS}`);
   try {
-    for (const target of listProbeTargets(db)) {
+    // One snapshot, so a lock or a revocation midway cannot look like broken access rules.
+    for (const target of db.transaction(() => listProbeTargets(db))()) {
       const result = probeTarget(db, target, phrase, embedding);
       results.push(result);
       busy = result.busy === true;

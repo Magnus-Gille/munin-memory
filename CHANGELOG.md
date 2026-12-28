@@ -39,10 +39,6 @@ changelog is the canonical record of what moved.
   owner's own typed messages as `client-confidential` logs in `captures/<repository>`.
   Nothing installs it. See `docs/capture.md`.
 
-- `MUNIN_STATUS_LOG_TAIL=true` (experimental, off by default; MUNIN-466) shows which logs
-  were written after a tracked status when that status is read: a count, and on
-  `memory_read` up to five short previews. Only logs the caller may read are counted.
-
 - `munin-admin oauth-clients rewrap-secrets [--dry-run]` re-encrypts stored
   confidential OAuth client secrets from an old wrap key to a new one in a single
   atomic (immediate transaction), idempotent, audit-logged operation (MUNIN-438). Keys come from
