@@ -72,6 +72,10 @@ async function runChild(argv) {
 
   if (phase === "reload") {
     assert(hasFiles(cacheDir), `local cache missing for ${model} ${dtype}: ${cacheDir}`);
+    // Prove the reload is offline, not merely configured to be.
+    globalThis.fetch = async (input) => {
+      throw new Error(`local-only reload tried to reach ${String(input?.url ?? input)}`);
+    };
   }
 
   let db;

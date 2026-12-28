@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -1658,9 +1658,19 @@ describe("listPrincipals — additional coverage", () => {
 // ---------------------------------------------------------------------------
 
 describe("ESM main guard", () => {
-  it("importing module does not call process.exit", async () => {
-    // If the main guard is broken, importing would trigger main() → process.exit
-    // We already imported at the top of this file, so if we got here, it works.
-    expect(true).toBe(true);
+  it("importing module does not run a command", async () => {
+    // A broken main guard would run main() on import: usage text, then exit.
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.resetModules();
+      await import("../src/admin-cli.js");
+      expect(exit).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

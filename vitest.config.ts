@@ -2,6 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    setupFiles: ["tests/helpers/no-network.ts"],
     exclude: ["node_modules/**", "dist/**", "tmp/**", ".claude/**"],
     // Several suites build 200–4,096-row fixtures or spawn the quickstart CLI.
     // They finish quickly on an idle machine but exceeded the 5 s default on a

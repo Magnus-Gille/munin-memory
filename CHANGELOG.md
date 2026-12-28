@@ -158,6 +158,11 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- `MUNIN_EMBEDDINGS_LOCAL_ONLY=true` now works without a network connection and never
+  contacts huggingface.co (MUNIN-497). The model library looked up two metadata files online
+  even when the model was cached, so an offline start lost semantic search. No memory
+  content was sent.
+
 - OAuth protected-resource metadata is now also served at
   `/.well-known/oauth-protected-resource/mcp` with `resource` set to the `/mcp` URL, and a
   401 from `/mcp` points there, as RFC 9728 requires (MUNIN-419). The origin document and

@@ -1107,26 +1107,24 @@ describe("initEmbeddings", () => {
     }
   });
 
-  it.skipIf(!vecAvailable)("returns false and logs error when transformers module throws during load", async () => {
-    // Clear the test extractor so initEmbeddings tries to load the real transformers module.
-    // We mock the dynamic import to throw, exercising the catch block.
+  it.skipIf(!vecAvailable)("stays off the network and returns false when localOnly is set and the model is not cached", async () => {
+    // Load the real transformers module against an empty cache directory.
     _setExtractorForTesting(null);
-
-    // Force local_files_only so that if the active model is not in the on-disk HF
-    // cache the pipeline factory throws immediately (ENOENT / "files not found locally")
-    // rather than attempting a network download that would hit the test timeout.
-    // This reliably exercises the catch branch: the function logs the error and
-    // returns false without touching the network.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (_embeddingConfig as any).localOnly = true;
+    const storage = createTestStorage("embeddings-local-only");
+    vi.stubEnv("MUNIN_MEMORY_DB_PATH", storage.path);
+    const { env } = await import("@huggingface/transformers");
+    const fetchSpy = vi.spyOn(env, "fetch").mockRejectedValue(new Error("network must not be used"));
+    _embeddingConfig.localOnly = true;
     try {
-      const result = await initEmbeddings();
-      // Either the local model loaded (true) or the load threw and was caught (false).
-      expect(typeof result).toBe("boolean");
+      expect(await initEmbeddings()).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("Failed to initialize embedding model"));
+      expect(env.fetch).toBe(fetchSpy);
     } finally {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (_embeddingConfig as any).localOnly = false;
-      // Restore test extractor
+      _embeddingConfig.localOnly = false;
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+      storage.cleanup();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       _setExtractorForTesting(mockExtractor as any);
     }
