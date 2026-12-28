@@ -1,5 +1,8 @@
 # Hypotes: så bör Munin utvecklas
 
+> Uppdatering 2026-12-28: loggutdragen (punkt 2 nedan) är testade och byggs inte. Se
+> [resultatet av testet](resumption-test.md).
+
 Version 4, 2026-12-26. Opus skrev version 1, Fable skrev om den till version 2, och Opus justerade den till version 3. Version 4 bygger på Astras granskning, kontrollerad mot kod och produktion, och är uppdaterad med resultaten av steg 0. Inget är beslutat.
 
 ## Hypotesen i korthet
