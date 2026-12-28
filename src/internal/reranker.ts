@@ -544,6 +544,7 @@ const DEMOTED_HEURISTIC_CEILING = -10;
  * neighbours were adjusted):
  *   structural lift = clamp(heuristic / RANK_STRUCTURAL_DIVISOR,
  *                           -RANK_STRUCTURAL_MAX_DEMOTION, +RANK_STRUCTURAL_MAX_LIFT)
+ *                     (a tracked status keeps only trackedStatusLiftShare of it)
  *   recency lift    = search_recency_weight * RANK_RECENCY_MAX_LIFT * r
  * where r in [0, 1] is the relative `updated_at` rank among the candidates.
  */
@@ -695,6 +696,26 @@ function rankStructuralFirst(
 }
 
 /**
+ * Share of a tracked status's structural lift it may keep: the query terms it
+ * contains, relative to the candidate that contains the most (MUNIN-436). A
+ * status that merely shares a project name with the query no longer jumps over
+ * the entry that answers it. Terms are compared the way FTS5 splits them.
+ * Returns a constant 1 when no candidate contains a query term.
+ */
+function trackedStatusLiftShare(entries: Entry[], queryLower: string): (entry: Entry) => number {
+  const split = (text: string): string[] => splitUnicodeTerms(text).flatMap((term) => term.split(/[-_]+/));
+  const terms = [...new Set(split(queryLower))].filter((term) => term.length >= 3 && !RELAXED_QUERY_STOPWORDS.has(term));
+  if (terms.length === 0 || !entries.some((entry) => isTrackedStatusEntry(entry))) return () => 1;
+
+  const coverage = new Map(entries.map((entry) => {
+    const present = new Set(split(`${entry.namespace} ${entry.key ?? ""} ${entry.tags} ${entry.content}`));
+    return [entry.id, terms.filter((term) => present.has(term)).length];
+  }));
+  const best = Math.max(...coverage.values());
+  return best === 0 ? () => 1 : (entry) => (coverage.get(entry.id) ?? 0) / best;
+}
+
+/**
  * Relevance-anchored ordering with bounded structural and recency lifts.
  * Recency uses only the stored `updated_at` strings (never the clock), so the
  * order is the same whenever it runs (#74).
@@ -711,16 +732,19 @@ function rankRelevanceAnchored(
     recencyRank.set(timestamp, distinct.length > 1 ? position / (distinct.length - 1) : 0);
   });
 
+  const liftShare = trackedStatusLiftShare(filtered, queryLower);
+
   return filtered
     .map((entry, index) => {
       const heuristic = getQueryHeuristicScore(entry, queryLower, trackedStatuses);
       const demoted = heuristic <= DEMOTED_HEURISTIC_CEILING;
-      const structuralLift = demoted
+      const fullLift = demoted
         ? 0
         : Math.max(
             -RANK_STRUCTURAL_MAX_DEMOTION,
             Math.min(RANK_STRUCTURAL_MAX_LIFT, heuristic / RANK_STRUCTURAL_DIVISOR),
           );
+      const structuralLift = fullLift > 0 && isTrackedStatusEntry(entry) ? fullLift * liftShare(entry) : fullLift;
       const recencyLift = searchRecencyWeight * RANK_RECENCY_MAX_LIFT * (recencyRank.get(entry.updated_at) ?? 0);
       const key = Math.round((index - structuralLift - recencyLift) * RANK_KEY_SCALE);
       return { entry, index, heuristic, demoted, key };

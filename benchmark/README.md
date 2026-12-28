@@ -129,23 +129,12 @@ was measured and did not regress. They do **not** mean overall memory quality is
 good; absolute scores remain visible even when a weak baseline is stable.
 `status: invalid` always carries `quality_state: not_measured`.
 
-**What the committed baseline records.** Raw lexical retrieval ranks the gold
-decision first for 19 of 24 questions and within five for 23. The production
-pipeline ranks it first for 0 of 24 and within five for 11 (0 of 12 for the
-natural-language variant). Two causes are known:
-
-- `rerankQueryResults` sorts on a structural score before relevance: a tracked
-  status scores +26, any other state entry +6, and a log -3, and lexical rank
-  only breaks ties. Every scenario has a status and a research state that match
-  the query, so they always precede the gold log. Production R@1 therefore
-  cannot move on this fixture without a change to that ordering, and a metric
-  already at 0 cannot regress. Regression sensitivity on the production path
-  rests on keyword R@5 and MRR. Tracked in #335.
-- No question matches under strict AND, so all 24 use the relaxed OR fallback.
-  `buildRelaxedLexicalQuery` splits on every non-ASCII character, which breaks
-  Swedish words apart ("gällande" becomes "llande"). This affects both modes;
-  the one question that misses in raw mode has such characters in both its
-  project name and its topic. Tracked in #334.
+**What the committed baseline records.** Raw lexical retrieval and the production
+pipeline both rank the gold decision first for 21 of 24 questions and within five
+for all. The three misses are keyword questions where the research note scores
+higher lexically. Until MUNIN-436 the production pipeline managed 9 of 24, and 0 of
+12 for the natural-language variant, because a tracked status that merely shared
+the project name moved up one place past the decision.
 
 This version measures lexical ranking on a small synthetic corpus. It does not
 measure the deployed embedding model, live memory truth, client discoverability,
