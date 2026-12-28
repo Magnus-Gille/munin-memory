@@ -45,6 +45,7 @@ jobs:
           # The model cache lives next to this (unused) path; the probe uses its own temp DBs.
           MUNIN_MEMORY_DB_PATH: ${{ runner.temp }}/munin/memory.db
           GRANULARITY: ${{ matrix.granularity }}
+        shell: bash # turns on pipefail, so a crash is not hidden by tee
         run: |
           mkdir -p "$RUNNER_TEMP/munin"
           npm run --silent benchmark:fusion-probe -- --locomo benchmark/data/raw/locomo/locomo10.json \
