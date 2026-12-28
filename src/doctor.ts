@@ -99,6 +99,7 @@ interface ProbeTarget {
 
 /** Bounds the time one principal with many rules can hold the write lock. */
 const MAX_NAMESPACES_PER_PRINCIPAL = 10;
+const PROBE_BUSY_TIMEOUT_MS = 250;
 const PROBE_AGENT_ID = "munin-doctor";
 const SEARCH_LIMIT = 10;
 
@@ -248,7 +249,7 @@ function probeTarget(
   target: ProbeTarget,
   phrase: string,
   embedding: ProbeEmbedding | null,
-): { probe: DoctorProbe; failures: DoctorFailure[] } {
+): { probe: DoctorProbe; failures: DoctorFailure[]; busy?: true } {
   const { principalId, access, ctx } = target;
   const probe: DoctorProbe = {
     principal_id: principalId,
@@ -294,7 +295,7 @@ function probeTarget(
     } catch (err) {
       if (isSqliteBusyError(err)) {
         if (failures.length === 0) probe.outcome = "skipped";
-        return { probe, failures };
+        return { probe, failures, busy: true };
       }
       const failure = err instanceof StepFailure
         ? err
@@ -316,11 +317,24 @@ export function runDoctorChecks(
   phrase = newPhrase(),
   embedding: ProbeEmbedding | null = null,
 ): DoctorReport {
-  const results = listProbeTargets(db).map((target) => probeTarget(db, target, phrase, embedding));
+  const results: Array<ReturnType<typeof probeTarget>> = [];
+  const busyTimeoutMs = db.pragma("busy_timeout", { simple: true }) as number;
+  // Everything here is synchronous, so waiting for another process's lock would
+  // stall the server. Wait briefly, and give up on the whole run when it is held.
+  db.pragma(`busy_timeout = ${PROBE_BUSY_TIMEOUT_MS}`);
+  try {
+    for (const target of listProbeTargets(db)) {
+      const result = probeTarget(db, target, phrase, embedding);
+      results.push(result);
+      if (result.busy) break;
+    }
+  } finally {
+    db.pragma(`busy_timeout = ${busyTimeoutMs}`);
+  }
   const probes = results.map((result) => result.probe);
   const failures = results.flatMap((result) => result.failures);
   return {
-    status: failures.length > 0 ? "fail" : probes.every((probe) => probe.outcome === "skipped") ? "skipped" : "pass",
+    status: failures.length > 0 ? "fail" : results.some((result) => result.busy) ? "skipped" : "pass",
     checked_at: nowUTC(),
     semantic: embedding === null ? "unavailable" : "tested",
     probes,

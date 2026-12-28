@@ -141,9 +141,14 @@ describe("memory self-test", () => {
   it("reports a busy database as skipped, not failed", () => {
     const other = initDatabase(storage.path);
     try {
-      db.pragma("busy_timeout = 1");
+      principal("agent-a", [{ pattern: "projects/a/*", permissions: "rw" }]);
       other.exec("BEGIN IMMEDIATE");
-      expect(runDoctorChecks(db)).toMatchObject({ status: "skipped", failures: [] });
+      const started = performance.now();
+      const report = runDoctorChecks(db);
+      expect(report).toMatchObject({ status: "skipped", failures: [], probes: [{ outcome: "skipped" }] });
+      // One short wait, not the connection's 5 seconds per probed access.
+      expect(performance.now() - started).toBeLessThan(2000);
+      expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
       other.exec("ROLLBACK");
     } finally {
       other.close();
