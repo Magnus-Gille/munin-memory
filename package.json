@@ -84,8 +84,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^12.11.1",
     "express": "^5.3.0",
-    "sqlite-vec": "^0.1.9",
-    "uuid": "^14.0.3"
+    "sqlite-vec": "^0.1.9"
   },
   "overrides": {
     "adm-zip": "^0.6.1",
@@ -105,7 +104,6 @@
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.11",
     "@types/supertest": "^7.2.1",
-    "@types/uuid": "^11.0.0",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.16.0",
     "supertest": "^7.3.2",

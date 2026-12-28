@@ -137,6 +137,12 @@ changelog is the canonical record of what moved.
 
 ### Fixed
 
+- Consolidation failures now name their cause (`timeout`, `network`, `http_<status>`,
+  `parse`, `snapshot_changed`, `database` or `unknown`) in the server log and in
+  `last_error`, never the error text. The worker now takes the least recently
+  attempted namespace first, so a failing one no longer uses every recovery attempt while
+  others wait (MUNIN-493).
+
 - The server no longer exits when another process holds the database lock for longer than
   `busy_timeout` (MUNIN-491). Background work now treats `SQLITE_BUSY` and `SQLITE_LOCKED`
   as "try again later"; other database errors behave as before.

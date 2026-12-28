@@ -1,4 +1,5 @@
 import { reportUnexpectedError } from "./internal/public-errors.js";
+import SqliteDatabase from "better-sqlite3";
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import {
@@ -27,7 +28,7 @@ import type { AccessContext } from "./access.js";
 import { validateNamespace, scanForSecrets, redactSecrets, scanForInjection } from "./security.js";
 import type { ClassificationLevel } from "./types.js";
 import type { Entry, SynthesisResult, ConsolidationRunResult, CrossReferenceType, ConsolidationCandidate } from "./types.js";
-import { callOpenRouter as callLlm, isCustomLlmBaseUrl, checkOpenRouterKey } from "./internal/openrouter.js";
+import { callOpenRouter as callLlm, isCustomLlmBaseUrl, checkOpenRouterKey, OpenRouterHttpError } from "./internal/openrouter.js";
 import type { ChatCompletionResponse as SharedChatCompletionResponse } from "./internal/openrouter.js";
 
 // --- Cross-zone containment guard (#96) ---
@@ -120,9 +121,44 @@ function isShutdownAbort(signal: AbortSignal): boolean {
   return signal.aborted;
 }
 
-function unexpectedConsolidationError(): string {
-  const reference = reportUnexpectedError("consolidation failed");
-  return `Consolidation failed unexpectedly. Contact the server operator with error reference ${reference ?? "unavailable"}.`;
+/** The model answered, but not with a usable synthesis. */
+class SynthesisParseError extends Error {}
+
+/** The prompt inputs changed while the model was working. */
+class SnapshotChangedError extends Error {}
+
+const NETWORK_TIMEOUT_CODES = new Set([
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "ETIMEDOUT",
+]);
+
+/**
+ * Map a failure to a server-owned label that is safe to log and return. Only the
+ * error's type, HTTP status and network error code are used: its message may hold
+ * a response body, prompt text or a key, so it is never copied (MUNIN-493).
+ */
+function consolidationFailureCause(err: unknown): string {
+  if (err instanceof OpenRouterHttpError) return `http_${err.status}`;
+  if (err instanceof SynthesisParseError) return "parse";
+  if (err instanceof SnapshotChangedError) return "snapshot_changed";
+  if (err instanceof SqliteDatabase.SqliteError) return "database";
+  // The LLM client's deadline is an AbortSignal.timeout(), which rejects the
+  // request or the body read with a DOMException of this name.
+  if (err instanceof DOMException && err.name === "TimeoutError") return "timeout";
+  // A provider body that is not JSON at all fails in response.json().
+  if (err instanceof SyntaxError) return "parse";
+  // fetch() rejects with a TypeError when the connection is refused, lost or timed
+  // out before the deadline above; the cause's code tells them apart.
+  if (err instanceof TypeError && (err.message === "fetch failed" || err.message === "terminated")) {
+    const code = (err.cause as { code?: unknown } | undefined)?.code;
+    return typeof code === "string" && NETWORK_TIMEOUT_CODES.has(code) ? "timeout" : "network";
+  }
+  return "unknown";
+}
+
+function unexpectedConsolidationError(err: unknown): string {
+  const cause = consolidationFailureCause(err);
+  const reference = reportUnexpectedError(`consolidation failed; cause=${cause}`);
+  return `Consolidation failed unexpectedly. Contact the server operator with error reference ${reference ?? "unavailable"}. Cause: ${cause}.`;
 }
 
 // --- Configuration from env vars ---
@@ -179,6 +215,20 @@ let lastErrorAt: string | null = null;
 // Tracks the last status written to meta/system-health:consolidation so we
 // only write on transitions, not on every failure.
 let lastWrittenStatus: "healthy" | "failing" | "tripped" | null = null;
+
+// When the worker last attempted each namespace, as a running number. The least
+// recently attempted candidate goes first, so one failing namespace can neither
+// absorb every half-open probe nor be starved by busy healthy ones (MUNIN-493).
+// Entries are kept after a namespace drains: forgetting them would let a namespace
+// that refills every interval jump ahead again. Bounded by the tracked namespaces.
+const lastAttempt = new Map<string, number>();
+let attemptCounter = 0;
+
+/** Least recently attempted first; ties (never attempted) keep the backlog order. */
+function orderCandidates(candidates: ConsolidationCandidate[]): ConsolidationCandidate[] {
+  const attempt = (candidate: ConsolidationCandidate) => lastAttempt.get(candidate.namespace) ?? 0;
+  return [...candidates].sort((a, b) => attempt(a) - attempt(b));
+}
 
 // --- API call ---
 
@@ -463,7 +513,7 @@ export async function processConsolidationBatch(): Promise<void> {
     // batch slot forever. Snapshot each candidate's authoritative inputs before
     // applying the run limit; consolidateNamespace takes a fresh snapshot again
     // immediately before prompt dispatch.
-    const candidates = getNamespacesNeedingConsolidation(db, config.minLogs)
+    const candidates = orderCandidates(getNamespacesNeedingConsolidation(db, config.minLogs))
       .filter((candidate) => {
         const snapshot = readConsolidationSnapshot(db, candidate.namespace);
         return snapshot.logs.length > 0 && checkSnapshotPolicy(snapshot) === null;
@@ -471,6 +521,7 @@ export async function processConsolidationBatch(): Promise<void> {
       .slice(0, config.batchSize);
 
     for (const candidate of candidates) {
+      lastAttempt.set(candidate.namespace, ++attemptCounter);
       const result = await consolidateNamespace(db, candidate.namespace);
 
       // Shutdown abort: not an API failure. Leave breaker/health untouched, stop
@@ -636,7 +687,7 @@ function readConsolidationSnapshot(db: Database.Database, namespace: string): Co
 
 function assertSnapshotCurrent(db: Database.Database, snapshot: ConsolidationSnapshot): void {
   if (readConsolidationSnapshot(db, snapshot.namespace).fingerprint !== snapshot.fingerprint) {
-    throw new Error("consolidation_stale: source content, classification, floor, or cursor changed during synthesis");
+    throw new SnapshotChangedError("consolidation_stale: source content, classification, floor, or cursor changed during synthesis");
   }
 }
 
@@ -862,7 +913,7 @@ async function callAndParseSynthesis(
       const result = parseSynthesisResponse(text);
       return { response, result, durationMs: Date.now() - startTime };
     } catch (err) {
-      lastError = err;
+      lastError = new SynthesisParseError("unusable synthesis response", { cause: err });
       if (attempt < maxAttempts) {
         reportUnexpectedError("consolidation synthesis parse failed; retrying");
       }
@@ -938,13 +989,13 @@ export async function consolidateNamespace(
     signal.throwIfAborted();
     assertSnapshotCurrent(db, snapshot);
     return persistRunResults(db, snapshot, result, mergedRefs, scannerOrphans, response, snapshot.metadata, durationMs);
-  } catch {
+  } catch (err) {
     if (isShutdownAbort(signal)) {
       return makeRunResult(namespace, { duration_ms: Date.now() - startTime, error: SHUTDOWN_ABORT_ERROR });
     }
     return makeRunResult(namespace, {
       duration_ms: Date.now() - startTime,
-      error: unexpectedConsolidationError(),
+      error: unexpectedConsolidationError(err),
     });
   }
 }
@@ -1049,11 +1100,11 @@ export async function previewConsolidationNamespace(
       preview,
       source_fingerprint: snapshot.fingerprint,
     });
-  } catch {
+  } catch (err) {
     if (isShutdownAbort(signal)) {
       return makeRunResult(namespace, { duration_ms: Date.now() - startedAt, error: SHUTDOWN_ABORT_ERROR });
     }
-    return makeRunResult(namespace, { duration_ms: Date.now() - startedAt, error: unexpectedConsolidationError() });
+    return makeRunResult(namespace, { duration_ms: Date.now() - startedAt, error: unexpectedConsolidationError(err) });
   }
 }
 
@@ -1642,6 +1693,8 @@ export function _resetHealthState(): void {
   lastError = null;
   lastErrorAt = null;
   lastWrittenStatus = null;
+  lastAttempt.clear();
+  attemptCounter = 0;
 }
 
 export { config as _consolidationConfig };

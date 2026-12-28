@@ -1719,6 +1719,128 @@ describe("consolidation retry × circuit breaker (#131)", () => {
     expect(readState(db, "projects/cb-retry-ok", "synthesis")).not.toBeNull();
   });
 
+  function seedLogs(namespace: string, count: number): void {
+    for (let i = 0; i < count; i++) appendLog(db, namespace, `Log ${i}`, []);
+  }
+
+  async function failureCauseFor(fetchImpl: () => Promise<Response>): Promise<{ lastError: string; logged: string }> {
+    seedLogs("projects/cause", _consolidationConfig.minLogs);
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(fetchImpl) as unknown as typeof fetch;
+    try {
+      await processConsolidationBatch();
+      const logged = [...stderrSpy.mock.calls, ...errorSpy.mock.calls].map((c) => String(c[0])).join("\n");
+      return { lastError: getConsolidationHealth().last_error ?? "", logged };
+    } finally {
+      globalThis.fetch = originalFetch;
+      stderrSpy.mockRestore();
+    }
+  }
+
+  const SENSITIVE = "sk-private-body-text";
+
+  it.each<[string, () => Promise<Response>]>([
+    ["timeout", () => Promise.reject(new DOMException(SENSITIVE, "TimeoutError"))],
+    ["timeout", () => Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error(SENSITIVE), { code: "UND_ERR_CONNECT_TIMEOUT" }) }))],
+    ["http_503", () => Promise.resolve(new Response(SENSITIVE, { status: 503 }))],
+    ["network", () => Promise.reject(new TypeError("fetch failed", { cause: new Error(SENSITIVE) }))],
+    ["parse", () => Promise.resolve(new Response(`${SENSITIVE} is not json`))],
+    ["parse", () => Promise.resolve(Response.json({ choices: [{ message: { content: SENSITIVE } }] }))],
+    ["unknown", () => Promise.reject(new Error(SENSITIVE))],
+  ])("logs and reports the cause %s without the error text (MUNIN-493)", async (cause, fetchImpl) => {
+    const { lastError, logged } = await failureCauseFor(fetchImpl);
+    expect(lastError).toContain(`Cause: ${cause}.`);
+    expect(logged).toMatch(new RegExp(`consolidation failed; cause=${cause}; error_reference=[0-9a-f-]{36}`));
+    expect(lastError + logged).not.toContain(SENSITIVE);
+  });
+
+  it("reports snapshot_changed when a source log arrives during the model call (MUNIN-493)", async () => {
+    const { lastError } = await failureCauseFor(() => {
+      appendLog(db, "projects/cause", "arrived during synthesis", []);
+      return Promise.resolve(okResponse);
+    });
+    expect(lastError).toContain("Cause: snapshot_changed.");
+  });
+
+  it("reports database when the synthesis cannot be stored (MUNIN-493)", async () => {
+    db.exec("CREATE TRIGGER fail_synthesis BEFORE INSERT ON entries WHEN NEW.key = 'synthesis' BEGIN SELECT RAISE(ABORT, 'disk trouble'); END");
+    const { lastError } = await failureCauseFor(() => Promise.resolve(okResponse));
+    expect(lastError).toContain("Cause: database.");
+    expect(lastError).not.toContain("disk trouble");
+  });
+
+  it("the half-open probe moves on to another namespace after a failure (MUNIN-493)", async () => {
+    // The failing namespace has the largest backlog, so it is first in the queue.
+    seedLogs("projects/stuck", _consolidationConfig.minLogs + 5);
+    const originalFetch = globalThis.fetch;
+    const called: string[] = [];
+    globalThis.fetch = vi.fn((_url: unknown, init?: RequestInit) => {
+      const namespace = /namespace "([^"]+)"/.exec((JSON.parse(init!.body as string) as { messages: Array<{ content: string }> }).messages[0].content)![1];
+      called.push(namespace);
+      return Promise.resolve(namespace === "projects/stuck" ? new Response("", { status: 500 }) : okResponse);
+    }) as unknown as typeof fetch;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let i = 0; i < _consolidationConfig.maxFailures; i++) await processConsolidationBatch();
+      expect(getConsolidationHealth().circuit_breaker_tripped).toBe(true);
+
+      seedLogs("projects/healthy", _consolidationConfig.minLogs);
+      called.length = 0;
+      vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+      await processConsolidationBatch();
+
+      expect(called).toEqual(["projects/healthy", "projects/stuck"]);
+      expect(readState(db, "projects/healthy", "synthesis")).not.toBeNull();
+      expect(getConsolidationHealth().circuit_breaker_tripped).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("busy healthy namespaces do not starve one that failed before (MUNIN-493)", async () => {
+    _consolidationConfig.batchSize = 1;
+    seedLogs("projects/a", _consolidationConfig.minLogs + 1);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(new Response("", { status: 500 })).mockResolvedValue(okResponse) as unknown as typeof fetch;
+    try {
+      await processConsolidationBatch();
+      expect(readState(db, "projects/a", "synthesis")).toBeNull();
+      // Two healthy namespaces refill before every run and always fill the batch.
+      for (let i = 0; i < 3; i++) {
+        seedLogs("projects/b", _consolidationConfig.minLogs + 5);
+        seedLogs("projects/c", _consolidationConfig.minLogs + 5);
+        await processConsolidationBatch();
+      }
+      expect(readState(db, "projects/a", "synthesis")).not.toBeNull();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("failing namespaces take turns when every probe fails (MUNIN-493)", async () => {
+    _consolidationConfig.batchSize = 1;
+    for (const [i, name] of ["a", "b", "c"].entries()) seedLogs(`projects/${name}`, _consolidationConfig.minLogs + 3 - i);
+    const originalFetch = globalThis.fetch;
+    const called: string[] = [];
+    globalThis.fetch = vi.fn((_url: unknown, init?: RequestInit) => {
+      called.push(/namespace \\"projects\/(\w)\\"/.exec(init!.body as string)![1]);
+      return Promise.resolve(new Response("", { status: 500 }));
+    }) as unknown as typeof fetch;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let i = 0; i < 6; i++) {
+        await processConsolidationBatch();
+        vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+      }
+      expect(called).toEqual(["a", "b", "c", "a", "b", "c"]);
+    } finally {
+      vi.useRealTimers();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("a persistent parse failure increments the breaker exactly once per namespace", async () => {
     for (let i = 0; i < _consolidationConfig.minLogs; i++) {
       appendLog(db, "projects/cb-retry-fail", `Log ${i}`, []);
