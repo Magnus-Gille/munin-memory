@@ -10951,6 +10951,7 @@ export function registerTools(
                     {
                       classification,
                       classificationOverride: classification_override,
+                      provenance: { callerCas: expected_updated_at !== undefined, clientId: ctx.clientId, sessionId },
                     },
                   ));
                   if ("denied" in guardedPatch) return guardedPatch.denied;
@@ -11143,6 +11144,7 @@ export function registerTools(
                       {
                         classification,
                         classificationOverride: classification_override,
+                        provenance: { callerCas: true, clientId: ctx.clientId, sessionId },
                       },
                       correction.validFrom === undefined,
                     )
@@ -11159,6 +11161,7 @@ export function registerTools(
                         classification,
                         classificationOverride: classification_override,
                         createIfAbsent: create_if_absent === true,
+                        provenance: { callerCas: expected_updated_at !== undefined, clientId: ctx.clientId, sessionId },
                       },
                     ));
                 if ("denied" in guardedWrite) return guardedWrite.denied;
@@ -11515,6 +11518,9 @@ export function registerTools(
                   {
                     classification,
                     classificationOverride: classification_override,
+                    // The fallback above guards only this handler's own read, so it
+                    // does not count as the caller's compare-and-swap.
+                    provenance: { callerCas: expected_updated_at !== undefined, clientId: ctx.clientId, sessionId },
                   },
                 ));
                 if ("denied" in guardedStatus) return guardedStatus.denied;

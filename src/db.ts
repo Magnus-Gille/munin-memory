@@ -327,7 +327,22 @@ export interface ManagedLogOptions {
   skipEmbeddings?: boolean;
 }
 
-export interface WriteStateOptions extends ClassificationWriteOptions {
+/**
+ * Who sent a state mutation and whether they guarded it, for the overwrite
+ * measurement (MUNIN-471). Set by the server, never from tool arguments, except
+ * that `callerCas` says whether the caller sent `expected_updated_at`.
+ */
+export interface MutationProvenance {
+  callerCas: boolean;
+  clientId?: string;
+  sessionId?: string;
+}
+
+export interface StateMutationOptions extends ClassificationWriteOptions {
+  provenance?: MutationProvenance;
+}
+
+export interface WriteStateOptions extends StateMutationOptions {
   createIfAbsent?: boolean;
 }
 
@@ -351,10 +366,15 @@ function insertAuditRow(
   key: string | null,
   detail: string | null,
   entryId: string | null = null,
+  provenance?: MutationProvenance,
 ): void {
   db.prepare(
-    "INSERT INTO audit_log (timestamp, agent_id, action, namespace, key, detail, entry_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  ).run(timestamp, agentId, action, namespace, key, detail, entryId);
+    `INSERT INTO audit_log (timestamp, agent_id, action, namespace, key, detail, entry_id, used_cas, client_id, session_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    timestamp, agentId, action, namespace, key, detail, entryId,
+    provenance ? Number(provenance.callerCas) : null, provenance?.clientId ?? null, provenance?.sessionId ?? null,
+  );
 }
 
 /**
@@ -545,6 +565,7 @@ export function writeState(
         key,
         `updated (${existing.content.length} → ${content.length} chars)${classificationSuffix}`,
         existing.id,
+        writeOptions?.provenance,
       );
 
       return {
@@ -576,7 +597,7 @@ export function writeState(
 
       const writePreview = content.length > 80 ? content.slice(0, 80) + "..." : content;
       const classificationSuffix = buildClassificationAuditSuffix(resolvedClassification);
-      insertAuditRow(db, now, agentId, "write", namespace, key, `${writePreview}${classificationSuffix}`, id);
+      insertAuditRow(db, now, agentId, "write", namespace, key, `${writePreview}${classificationSuffix}`, id, writeOptions?.provenance);
 
       return {
         status: "created" as const,
@@ -611,7 +632,7 @@ export function patchState(
   patch: PatchParams,
   agentId = "default",
   expectedUpdatedAt?: string,
-  classificationOptions?: ClassificationWriteOptions,
+  classificationOptions?: StateMutationOptions,
 ): PatchStateResult {
   const namespaceCheck = validateWriteNamespace(namespace);
   if (!namespaceCheck.valid) {
@@ -712,7 +733,7 @@ export function patchState(
     if (patch.tags_remove && patch.tags_remove.length > 0) patchOps.push("tags_remove");
     if (resolvedClassification.usedOverride) patchOps.push(`classification_override:${resolvedClassification.classification}`);
     const patchDetail = patchOps.length > 0 ? patchOps.join(", ") : "no-op";
-    insertAuditRow(db, now, agentId, "patch", namespace, key, patchDetail, existing.id);
+    insertAuditRow(db, now, agentId, "patch", namespace, key, patchDetail, existing.id, classificationOptions?.provenance);
 
     return { status: "patched" as const, id: existing.id, updated_at: mutationTime };
   });
@@ -897,7 +918,7 @@ export function supersedeState(
   expectedUpdatedAt: string,
   validFrom: string,
   validUntil: string | null | undefined,
-  classificationOptions?: ClassificationWriteOptions,
+  classificationOptions?: StateMutationOptions,
   allowExistingFutureBoundary = false,
 ): SupersedeEntryResult {
   const txn = db.transaction((): SupersedeEntryResult => {
@@ -985,6 +1006,7 @@ export function supersedeState(
       key,
       `state correction${buildClassificationAuditSuffix(resolved)}`,
       id,
+      classificationOptions?.provenance,
     );
     return {
       status: "superseded",

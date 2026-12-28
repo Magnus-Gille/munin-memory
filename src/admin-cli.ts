@@ -14,6 +14,7 @@
  *   munin-admin classification list-floors
  *   munin-admin classification set-floor <namespace-pattern> <classification>
  *   munin-admin classification audit [namespace-prefix]
+ *   munin-admin analytics overwrites [--days <n>]
  *
  * Global flags:
  *   --db <path>     Database path. Precedence: --db > MUNIN_MEMORY_DB_PATH
@@ -28,6 +29,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { hashTokenForStorage } from "./token-hash.js";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { buildOverwriteReport } from "./overwrite-report.js";
 import { pathToFileURL } from "node:url";
 import { deriveClientSecretWrapKey, rewrapClientSecrets } from "./oauth.js";
 import {
@@ -1109,6 +1111,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     "--grace-hours",
     "--old-key-file",
     "--new-key-file",
+    "--days",
   ]);
 
   for (let i = 0; i < args.length; i++) {
@@ -1179,6 +1182,9 @@ Usage:
   munin-admin classification list-floors
   munin-admin classification set-floor <namespace-pattern> <classification>
   munin-admin classification audit [namespace-prefix]
+  munin-admin analytics overwrites [--days <n>]
+      How often state entries are replaced without compare-and-swap when another
+      writer made the replaced version. Counts per namespace root; default 30 days.
   munin-admin oauth-clients list [--principal <principal-id>]
   munin-admin oauth-clients remove <oauth-client-id> [--purge]
   munin-admin oauth-clients clear <principal-id>
@@ -1875,6 +1881,29 @@ function handleClassificationAudit(
   console.log(formatClassificationAudit(items));
 }
 
+function handleOverwriteReport(db: Database.Database, days: number, jsonOutput: boolean): void {
+  const report = buildOverwriteReport(db, days);
+  if (jsonOutput) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  console.log(`State updates from ${report.since} to ${report.until}`);
+  if (report.rows.length === 0) {
+    console.log("No updates with recorded write preconditions in this period.");
+    return;
+  }
+  const headers = ["NAMESPACE", "KEY", "UPDATES", "WITHOUT CAS", "OTHER PRINCIPAL", "OTHER SESSION", "PREVIOUS UNKNOWN", "MEDIAN AGE (S)"];
+  const rows = report.rows.map((row) => [
+    `${row.namespace_root}/*`,
+    row.status_key ? "status" : "other",
+    ...[
+      row.updates, row.without_cas, row.replaced_other_principal, row.replaced_other_session,
+      row.previous_writer_unknown, row.median_replaced_age_seconds ?? "-",
+    ].map(String),
+  ]);
+  console.log(formatTable(headers, rows, headers.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)))));
+}
+
 function handleBearerList(
   db: Database.Database,
   flags: Map<string, string>,
@@ -1973,21 +2002,22 @@ function handleBearerRevoke(
 // Main
 // ---------------------------------------------------------------------------
 
-const VALID_RESOURCES = new Set(["principals", "oauth-clients", "classification", "bearer"]);
+const VALID_RESOURCES = new Set(["principals", "oauth-clients", "classification", "bearer", "analytics"]);
 
 const RESOURCE_COMMANDS: Record<string, string> = {
   "oauth-clients": "list, remove, clear, rewrap-secrets",
   "classification": "list-floors, set-floor, audit",
   "bearer": "list, rotate, revoke",
+  "analytics": "overwrites",
   "principals": "list, show, add, revoke, update, rotate-token, test",
 };
 
 function validateResourceAndCommand(parsed: ParsedArgs): void {
   if (!VALID_RESOURCES.has(parsed.resource ?? "")) {
     if (!parsed.resource) {
-      console.error("Missing resource. Expected: munin-admin principals|classification|oauth-clients|bearer <command>");
+      console.error("Missing resource. Expected: munin-admin principals|classification|oauth-clients|bearer|analytics <command>");
     } else {
-      console.error(`Unknown resource: ${parsed.resource}. Expected: principals, classification, oauth-clients, or bearer`);
+      console.error(`Unknown resource: ${parsed.resource}. Expected: principals, classification, oauth-clients, bearer, or analytics`);
     }
     console.error("\nRun 'munin-admin --help' for usage.");
     process.exit(1);
@@ -2075,6 +2105,20 @@ function dispatchClassification(
       console.error("\nRun 'munin-admin --help' for usage.");
       process.exit(1);
   }
+}
+
+function dispatchAnalytics(
+  db: Database.Database,
+  parsed: ParsedArgs,
+): void {
+  if (parsed.command !== "overwrites") {
+    console.error(`Unknown analytics command: ${parsed.command}`);
+    console.error("\nRun 'munin-admin --help' for usage.");
+    process.exit(1);
+  }
+  const days = Number(parsed.flags.get("--days") ?? "30");
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error("--days must be a whole number from 1 to 3650.");
+  handleOverwriteReport(db, days, parsed.json);
 }
 
 function dispatchPrincipals(
@@ -2182,6 +2226,8 @@ function main(): void {
       dispatchBearer(db, parsed);
     } else if (parsed.resource === "classification") {
       dispatchClassification(db, parsed);
+    } else if (parsed.resource === "analytics") {
+      dispatchAnalytics(db, parsed);
     } else {
       dispatchPrincipals(db, parsed);
     }

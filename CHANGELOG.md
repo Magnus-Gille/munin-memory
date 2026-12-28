@@ -10,6 +10,12 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- `munin-admin analytics overwrites [--days <n>]` reports, per namespace root, how often a
+  state entry was replaced without `expected_updated_at` when another principal, client or
+  session had written the replaced version (MUNIN-471). Migration v35 adds three nullable
+  audit columns for it; they hold no content and `memory_history` does not return them.
+  Write behavior is unchanged.
+
 - A daily report-only `code-health.yml` workflow measures complexity, unused code, line
   coverage and first-attempt CI outcomes, and uploads them for Heimdall to collect
   (MUNIN-494). It does not affect the server. See `scripts/code-health/README.md`.
