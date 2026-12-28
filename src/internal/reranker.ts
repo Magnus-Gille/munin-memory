@@ -25,6 +25,7 @@ import {
   RELAXED_QUERY_STOPWORDS,
   splitUnicodeTerms,
 } from "./retrieval-shared.js";
+import { splitCamelCaseTokens } from "../migrations.js";
 import type {
   Entry,
   TrackedStatusRow,
@@ -699,16 +700,22 @@ function rankStructuralFirst(
  * Share of a tracked status's structural lift it may keep: the query terms it
  * contains, relative to the candidate that contains the most (MUNIN-436). A
  * status that merely shares a project name with the query no longer jumps over
- * the entry that answers it. Terms are compared the way FTS5 splits them.
+ * the entry that answers it. Terms are compared the way the
+ * FTS index splits them: without diacritics, and camelCase words also in parts.
  * Returns a constant 1 when no candidate contains a query term.
  */
 function trackedStatusLiftShare(entries: Entry[], queryLower: string): (entry: Entry) => number {
+  const fold = (text: string): string => text.normalize("NFD").replace(/\p{M}+/gu, "");
   const split = (text: string): string[] => splitUnicodeTerms(text).flatMap((term) => term.split(/[-_]+/));
-  const terms = [...new Set(split(queryLower))].filter((term) => term.length >= 3 && !RELAXED_QUERY_STOPWORDS.has(term));
+  const terms = [...new Set(split(queryLower)
+    .filter((term) => term.length >= 3 && !RELAXED_QUERY_STOPWORDS.has(term))
+    .map(fold))];
   if (terms.length === 0 || !entries.some((entry) => isTrackedStatusEntry(entry))) return () => 1;
 
   const coverage = new Map(entries.map((entry) => {
-    const present = new Set(split(`${entry.namespace} ${entry.key ?? ""} ${entry.tags} ${entry.content}`));
+    const present = new Set(split(fold(
+      `${entry.namespace} ${entry.key ?? ""} ${entry.tags} ${entry.content} ${splitCamelCaseTokens(entry.content)}`,
+    )));
     return [entry.id, terms.filter((term) => present.has(term)).length];
   }));
   const best = Math.max(...coverage.values());

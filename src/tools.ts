@@ -4828,6 +4828,7 @@ function applyPreparedReviewOperation(
   prepared: Extract<PreparedReviewOperation, { ok: true }>,
   proposal: ReviewProposal,
   sourceConflicts = reviewSourceConflicts(db, ctx, proposal),
+  provenanceFor?: (callerCas: boolean) => MutationProvenance,
 ): ReviewApplyResult {
   const operation = prepared.operation;
   if (sourceConflicts.length > 0) {
@@ -4916,6 +4917,7 @@ function applyPreparedReviewOperation(
 
   const namespace = operation.namespace;
   const key = operation.action === "memory_update_status" ? "status" : operation.key;
+  const provenance = provenanceFor?.(operation.expected_updated_at !== undefined);
   let result;
   try {
     result = operation.action === "memory_write" && operation.supersedes
@@ -4930,7 +4932,7 @@ function applyPreparedReviewOperation(
           operation.expected_updated_at!,
           operation.valid_from ?? nowUTC(),
           operation.valid_until,
-          { classification: prepared.classification },
+          { classification: prepared.classification, provenance },
         )
       : writeState(
           db,
@@ -4946,6 +4948,7 @@ function applyPreparedReviewOperation(
           {
             classification: prepared.classification,
             createIfAbsent: operation.create_if_absent === true,
+            provenance,
           },
         );
   } catch {
@@ -10059,6 +10062,7 @@ export function registerTools(
                       currentApprovalEffect.prepared,
                       currentProposal,
                       currentApprovalEffect.sourceConflicts,
+                      writeProvenance,
                     );
                     if (
                       applied.outcome === "applied"

@@ -1140,6 +1140,16 @@ describe("rerankQueryResults exact-anchor floor (#252)", () => {
     // One that covers the question as well as the log keeps its full lift.
     expect(rank(status("Orre: vi valde Postgres som databas, bygget pågår."))).toEqual(["state", "log"]);
   });
+
+  it("matches query terms in a tracked status without diacritics and inside camelCase, as the FTS index does", () => {
+    appendLog(db, "projects/orre", "atgard noterad", []);
+    writeState(db, "projects/orre", "status", "Åtgärd i Malmö: OAuthTokenCache klar", ["active"]);
+    const all = (db.prepare("SELECT id FROM entries ORDER BY entry_type").pluck().all() as string[]).map((id) => getById(db, id)!);
+    for (const query of ["orre atgard malmo", "orre token cache"]) {
+      const order = rerankQueryResults(all, { query, search_recency_weight: 0 } as Parameters<typeof rerankQueryResults>[1], new Set());
+      expect(order.map((e) => e.entry_type), query).toEqual(["state", "log"]);
+    }
+  });
 });
 
 describe("rerankQueryResults exact-anchor pool (candidates outside the reranked list)", () => {

@@ -138,6 +138,40 @@ describe("memory self-test", () => {
     expect(report.probes.some((probe) => probe.principal_id === "gone")).toBe(false);
   });
 
+  it("probes OAuth with the classification ceiling that OAuth tokens really get", () => {
+    vi.stubEnv("MUNIN_LIBRARIAN_ENABLED", "true");
+    principal("covered", [{ pattern: "clients/*", permissions: "rw" }]);
+    db.prepare("UPDATE principals SET transport_type = 'dpa_covered', max_classification = 'client-confidential' WHERE principal_id = 'covered'").run();
+    db.pragma("foreign_keys = OFF");
+    const map = db.prepare("INSERT INTO principal_oauth_clients (oauth_client_id, principal_id, mapped_at, mapped_by) VALUES (?, ?, '2026-01-01T00:00:00.000Z', 'test')");
+    map.run("c1", "covered");
+    map.run("c2", "owner");
+
+    const report = runDoctorChecks(db);
+    vi.unstubAllEnvs();
+
+    expect(report.failures.map((failure) => [failure.principal_id, failure.access, failure.step])).toEqual([["covered", "oauth", "classification"]]);
+    expect(report.probes.filter((probe) => probe.principal_id === "owner").map((probe) => probe.access)).toEqual(["token", "oauth"]);
+  });
+
+  it("probes the owner token with the transport of the configured API key", () => {
+    vi.stubEnv("MUNIN_LIBRARIAN_ENABLED", "true");
+    db.prepare("INSERT INTO namespace_classification (namespace_pattern, min_classification, created_at, updated_at) VALUES ('doctor-probe', 'client-confidential', 'x', 'x')").run();
+    expect(runDoctorChecks(db).status).toBe("pass");
+    vi.stubEnv("MUNIN_BEARER_TRANSPORT_TYPE", "consumer");
+    expect(runDoctorChecks(db).failures).toMatchObject([{ principal_id: "owner", access: "token", step: "classification" }]);
+    vi.unstubAllEnvs();
+  });
+
+  it("is skipped when even reading the principals meets a lock", () => {
+    vi.spyOn(db, "prepare").mockImplementation(() => {
+      throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+    });
+    expect(runDoctorChecks(db)).toMatchObject({ status: "skipped", failures: [] });
+    vi.restoreAllMocks();
+    expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
+  });
+
   it("reports a busy database as skipped, not failed", () => {
     const other = initDatabase(storage.path);
     try {

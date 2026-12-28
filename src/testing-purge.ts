@@ -7,7 +7,7 @@
  */
 
 import type Database from "better-sqlite3";
-import { executeDelete, previewDelete } from "./db.js";
+import { DeletePreviewPartialLineageError, DeletePreviewStaleError, executeDelete, previewDelete, vecLoaded } from "./db.js";
 
 export const TESTING_ROOT = "testing";
 
@@ -20,7 +20,7 @@ export interface TestingNamespace {
 export interface TestingPurgeResult {
   deleted: boolean;
   namespaces: TestingNamespace[];
-  /** Namespaces left untouched because entries elsewhere refer to theirs. */
+  /** Namespaces left untouched: entries elsewhere refer to theirs, or they changed meanwhile. */
   skipped: Array<{ namespace: string; reason: string }>;
 }
 
@@ -33,6 +33,15 @@ function listTestingNamespaces(db: Database.Database, target: string): string[] 
   ).pluck().all({ target }) as string[];
 }
 
+/** Deletes one namespace with the derived rows that a normal delete leaves behind. */
+function deleteNamespace(db: Database.Database, namespace: string, fingerprint: string): void {
+  db.transaction(() => {
+    executeDelete(db, namespace, undefined, "owner", true, fingerprint);
+    db.prepare("DELETE FROM cross_references WHERE source_namespace = @namespace OR target_namespace = @namespace").run({ namespace });
+    db.prepare("DELETE FROM consolidation_metadata WHERE namespace = ?").run(namespace);
+  })();
+}
+
 /** Without `confirm`, only reports what would be deleted. */
 export function purgeTestingNamespaces(
   db: Database.Database,
@@ -42,16 +51,21 @@ export function purgeTestingNamespaces(
   if (target !== TESTING_ROOT && !target.startsWith(`${TESTING_ROOT}/`)) {
     throw new Error(`Only namespaces below "${TESTING_ROOT}/" can be purged, not "${target}".`);
   }
+  // Without the extension the delete would leave the vectors behind.
+  if (confirm && !vecLoaded() && db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'entries_vec'").get()) {
+    throw new Error("sqlite-vec is not loaded, so stored vectors cannot be removed. Nothing was deleted.");
+  }
   const subtree = target.replace(/\/+$/, "");
   const result: TestingPurgeResult = { deleted: confirm, namespaces: [], skipped: [] };
   // One transaction per namespace keeps the write lock short on a live server.
   for (const namespace of listTestingNamespaces(db, subtree)) {
     try {
       const preview = previewDelete(db, namespace, undefined, "owner", true);
-      if (confirm) executeDelete(db, namespace, undefined, "owner", true, preview.fingerprint);
+      if (confirm) deleteNamespace(db, namespace, preview.fingerprint);
       result.namespaces.push({ namespace, state_entries: preview.stateCount, logs: preview.logCount });
     } catch (err) {
-      result.skipped.push({ namespace, reason: err instanceof Error ? err.message : String(err) });
+      if (!(err instanceof DeletePreviewPartialLineageError || err instanceof DeletePreviewStaleError)) throw err;
+      result.skipped.push({ namespace, reason: err.message });
     }
   }
   return result;

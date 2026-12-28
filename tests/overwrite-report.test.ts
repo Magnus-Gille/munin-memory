@@ -4,6 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { ownerContext, type AccessContext } from "../src/access.js";
 import { initDatabase, writeState } from "../src/db.js";
 import { buildOverwriteReport } from "../src/overwrite-report.js";
+import { createReviewProposal } from "../src/review-inbox.js";
 import { registerTools } from "../src/tools.js";
 import { createTestStorage } from "./helpers/test-storage.js";
 
@@ -91,6 +92,27 @@ describe("blind overwrite measurement (MUNIN-471)", () => {
     await http("client-a")("memory_write", { ...entry, content: "two" });
     await http("client-b")("memory_write", { ...entry, content: "three" });
     expect(report()).toMatchObject([{ without_cas: 2, replaced_other_session: 1, previous_writer_unknown: 1 }]);
+  });
+
+  it("tells stdio from an HTTP client that sends no session", async () => {
+    const entry = { namespace: "documents/mixed", key: "k" };
+    await agent("stdio-session")("memory_write", { ...entry, content: "one" });
+    await agent("time-bucket", { ...ownerContext(), clientId: "client-a", writerSessionId: null })("memory_write", { ...entry, content: "two" });
+    await agent("stdio-session")("memory_write", { ...entry, content: "three" });
+    expect(report()).toMatchObject([{ without_cas: 2, replaced_other_session: 2, previous_writer_unknown: 0 }]);
+  });
+
+  it("records an approved proposal as a write by the approving session", async () => {
+    const entry = { namespace: "documents/reviewed", key: "k" };
+    await agent("session-a")("memory_write", { ...entry, content: "one" });
+    const proposal = createReviewProposal(db, {
+      creatorPrincipalId: "owner", operation: { action: "memory_write", ...entry, content: "two", tags: [] }, classification: "internal",
+      confidence: 0.9, reasons: [], sourceRefs: [], sourceExcerpt: "two", sourceHash: "sha256:x",
+      createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    await agent("session-b")("memory_review", { action: "approve", proposal_id: proposal.id, scope: "principal" });
+    await agent("session-a")("memory_write", { ...entry, content: "three" });
+    expect(report()).toMatchObject([{ updates: 2, without_cas: 2, replaced_other_session: 2, previous_writer_unknown: 0 }]);
   });
 
   it("limits the period but still finds a predecessor from before it", async () => {

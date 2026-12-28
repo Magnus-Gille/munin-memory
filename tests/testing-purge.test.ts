@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type Database from "better-sqlite3";
 import { parseArgs, rejectMisplacedDryRun } from "../src/admin-cli.js";
-import { appendLog, initDatabase, readState, storeEmbedding, writeState } from "../src/db.js";
+import { appendLog, initDatabase, nowUTC, readState, storeEmbedding, supersedeState, writeState } from "../src/db.js";
 import { purgeTestingNamespaces } from "../src/testing-purge.js";
 import { createTestStorage } from "./helpers/test-storage.js";
 
@@ -46,9 +46,29 @@ describe("testing purge", () => {
 
   it("removes corrected entries together with their history", () => {
     const first = writeState(db, "testing/b", "fact", "old", []) as { id: string; updated_at: string };
-    writeState(db, "testing/b", "fact", "new", [], "default", first.updated_at, undefined, { supersedes: first.id });
+    const corrected = supersedeState(db, "testing/b", "fact", first.id, "new", [], "default", first.updated_at, nowUTC(), null);
+    expect(corrected.status).toBe("superseded");
+    expect(count("SELECT count(*) FROM entries WHERE namespace = 'testing/b' AND key = 'fact'")).toBe(2);
     purgeTestingNamespaces(db, "testing/b", true);
     expect(count("SELECT count(*) FROM entries WHERE namespace = 'testing/b'")).toBe(0);
+  });
+
+  it("removes consolidation state and references to and from the namespace, but no others", () => {
+    const edge = db.prepare("INSERT INTO cross_references (id, source_namespace, target_namespace, reference_type, extracted_at) VALUES (?, ?, ?, 'related_to', 'x')");
+    edge.run("in", "projects/testing/a", "testing/a");
+    edge.run("out", "testing/a", "projects/testing/a");
+    edge.run("keep", "projects/testing/a", "testing_x/a");
+    const meta = db.prepare("INSERT INTO consolidation_metadata (namespace, last_consolidated_at, synthesis_model, created_at, updated_at) VALUES (?, 'x', 'm', 'x', 'x')");
+    meta.run("testing/a");
+    meta.run("projects/testing/a");
+    purgeTestingNamespaces(db, "testing/a", true);
+    expect(db.prepare("SELECT id FROM cross_references").pluck().all()).toEqual(["keep"]);
+    expect(db.prepare("SELECT namespace FROM consolidation_metadata").pluck().all()).toEqual(["projects/testing/a"]);
+  });
+
+  it("stops on a storage error instead of reporting it as skipped", () => {
+    db.exec("CREATE TRIGGER refuse BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'disk is unhappy'); END");
+    expect(() => purgeTestingNamespaces(db, "testing/a", true)).toThrow(/disk is unhappy/);
   });
 
   it("limits itself to the given subtree", () => {

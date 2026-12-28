@@ -2164,7 +2164,10 @@ function dispatchTesting(db: Database.Database, parsed: ParsedArgs): void {
     console.error("\nRun 'munin-admin --help' for usage.");
     process.exit(1);
   }
+  if (parsed.positionals.length > 1) throw new Error("testing purge takes at most one namespace.");
   const result = purgeTestingNamespaces(db, parsed.positionals[0], parsed.flags.has("--confirm"));
+  // Not process.exit: the caller still closes the database.
+  if (result.deleted && result.skipped.length > 0) process.exitCode = 1;
   if (parsed.json) {
     console.log(JSON.stringify(result, null, 2));
     return;

@@ -10,7 +10,7 @@ on:
     paths:
       - .github/workflows/fusion-probe.yml
       - benchmark/fusion-probe/**
-      - src/internal/hybrid-fusion.ts
+      - benchmark/match-preview/corpus.ts
 
 permissions:
   contents: read
@@ -40,6 +40,8 @@ jobs:
           # onnxruntime-node otherwise downloads unused CUDA binaries (#414).
           ONNXRUNTIME_NODE_INSTALL: skip
       - run: ./scripts/fetch-benchmark-data.sh locomo
+      - name: Verify the dataset
+        run: echo "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4  benchmark/data/raw/locomo/locomo10.json" | sha256sum --check
       - name: Run the probe
         env:
           # The model cache lives next to this (unused) path; the probe uses its own temp DBs.

@@ -13,7 +13,9 @@ changelog is the canonical record of what moved.
 - `munin-admin testing purge [testing/<name>] [--confirm]` deletes state entries and logs
   below `testing/`, so user tests can be cleaned up without turning on
   `MUNIN_ALLOW_NAMESPACE_DELETE` (MUNIN-279). It lists first and deletes only with
-  `--confirm`. No MCP tool exposes it, and logs elsewhere stay append-only.
+  `--confirm`. No MCP tool exposes it, and logs elsewhere stay append-only. Cross-references
+  and consolidation state of a purged namespace go too, and the command exits 1 if it had to
+  leave a namespace behind.
 
 - Memory self-test (MUNIN-442). Every hour the HTTP server writes a random phrase as each
   active principal, reads it back, and finds it with lexical and semantic search, inside a

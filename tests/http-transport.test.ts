@@ -173,9 +173,10 @@ describe("stateless HTTP transport", () => {
     await write(1, "one");
     await write(2, "two", "conversation-a");
     await write(3, "three", "conversation-a");
+    await write(4, "four", "  ");
 
     const sessions = db.prepare("SELECT session_id FROM audit_log WHERE namespace = 'documents/http' ORDER BY id").pluck().all();
-    expect(sessions).toEqual([null, expect.stringMatching(/^[0-9a-f]{32}$/), sessions[1]]);
+    expect(sessions).toEqual([null, expect.stringMatching(/^[0-9a-f]{32}$/), sessions[1], null]);
     expect(JSON.stringify(sessions)).not.toContain("conversation-a");
   });
 

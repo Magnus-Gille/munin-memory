@@ -18,7 +18,6 @@ import type Database from "better-sqlite3";
 import {
   canRead,
   canWrite,
-  ownerContext,
   resolveAccessContext,
   resolveReadableNamespaceSelectors,
   type AccessContext,
@@ -131,7 +130,11 @@ function listProbeTargets(db: Database.Database): ProbeTarget[] {
       ORDER BY p.principal_id`,
   ).all(nowUTC()) as Array<{ principal_id: string; has_token: number; oauth_client_id: string | null }>;
 
-  const targets: ProbeTarget[] = [];
+  // The owner's own token is the configured API key, whose transport comes from
+  // MUNIN_BEARER_TRANSPORT_TYPE and not from the principal's row.
+  const targets: ProbeTarget[] = [
+    { principalId: "owner", access: "token", ctx: resolveAccessContext(db, "legacy-bearer") },
+  ];
   for (const row of rows) {
     // OAuth and token access can resolve to different classification ceilings,
     // so a principal that has both is probed through both.
@@ -139,19 +142,18 @@ function listProbeTargets(db: Database.Database): ProbeTarget[] {
       targets.push({
         principalId: row.principal_id,
         access: "oauth",
-        ctx: resolveAccessContext(db, row.oauth_client_id, undefined, row.principal_id, "oauth"),
+        // The OAuth provider marks every access token as consumer, whatever the
+        // principal's stored transport says, so the probe must do the same.
+        ctx: resolveAccessContext(db, row.oauth_client_id, undefined, row.principal_id, "oauth", "consumer"),
       });
     }
-    if (row.has_token === 1 || row.oauth_client_id === null) {
+    if (row.principal_id !== "owner" && (row.has_token === 1 || row.oauth_client_id === null)) {
       targets.push({
         principalId: row.principal_id,
         access: "token",
         ctx: resolveAccessContext(db, `principal:${row.principal_id}`),
       });
     }
-  }
-  if (!rows.some((row) => row.principal_id === "owner")) {
-    targets.unshift({ principalId: "owner", access: "token", ctx: ownerContext() });
   }
   return targets;
 }
@@ -212,9 +214,11 @@ function probeNamespace(
     if (!visible.allowed) throw new StepFailure("read", "The stored entry is redacted for this principal.");
   });
 
+  // Limited to the probed namespace, still intersected with the access rules: an
+  // unlimited vector search would scan every vector while the write lock is held.
   const namespaceSelectors = resolveReadableNamespaceSelectors(ctx);
   atStep("lexical_search", () => {
-    const hits = queryEntriesLexicalScored(db, { query: phrase, namespaceSelectors, limit: SEARCH_LIMIT });
+    const hits = queryEntriesLexicalScored(db, { query: phrase, namespace, namespaceMode: "exact", namespaceSelectors, limit: SEARCH_LIMIT });
     if (!hits.some((hit) => hit.entry.id === id)) throw new StepFailure("lexical_search", "The phrase was not among the results.");
   });
 
@@ -225,6 +229,8 @@ function probeNamespace(
       queryEmbedding: embedding.buffer,
       queryEmbeddingModel: embedding.model,
       queryEmbeddingIdentity: embedding.identity,
+      namespace,
+      namespaceMode: "exact",
       namespaceSelectors,
       limit: SEARCH_LIMIT,
       maxDistance: getSemanticMaxDistance(),
@@ -318,6 +324,7 @@ export function runDoctorChecks(
   embedding: ProbeEmbedding | null = null,
 ): DoctorReport {
   const results: Array<ReturnType<typeof probeTarget>> = [];
+  let busy = false;
   const busyTimeoutMs = db.pragma("busy_timeout", { simple: true }) as number;
   // Everything here is synchronous, so waiting for another process's lock would
   // stall the server. Wait briefly, and give up on the whole run when it is held.
@@ -326,15 +333,19 @@ export function runDoctorChecks(
     for (const target of listProbeTargets(db)) {
       const result = probeTarget(db, target, phrase, embedding);
       results.push(result);
-      if (result.busy) break;
+      busy = result.busy === true;
+      if (busy) break;
     }
+  } catch (err) {
+    if (!isSqliteBusyError(err)) throw err;
+    busy = true;
   } finally {
     db.pragma(`busy_timeout = ${busyTimeoutMs}`);
   }
   const probes = results.map((result) => result.probe);
   const failures = results.flatMap((result) => result.failures);
   return {
-    status: failures.length > 0 ? "fail" : results.some((result) => result.busy) ? "skipped" : "pass",
+    status: failures.length > 0 ? "fail" : busy ? "skipped" : "pass",
     checked_at: nowUTC(),
     semantic: embedding === null ? "unavailable" : "tested",
     probes,

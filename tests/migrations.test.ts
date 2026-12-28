@@ -1809,3 +1809,19 @@ describe("migration v33 — embedding claim ownership (MUNIN-170)", () => {
     db.close();
   });
 });
+
+describe("migration v35 — write provenance (MUNIN-471)", () => {
+  it("adds nullable columns, keeps older rows unrecorded, and is idempotent", () => {
+    const db = openRawDb();
+    applyMigrationsThrough(db, 34);
+    db.prepare("INSERT INTO audit_log (timestamp, agent_id, action, namespace, key) VALUES ('2026-12-01T00:00:00.000Z', 'owner', 'write', 'projects/m35', 'k')").run();
+
+    runMigrations(db);
+    const v35 = migrations.find(({ version }) => version === 35)!;
+    db.transaction(() => v35.up(db))();
+
+    expect(getSchemaVersion(db)).toBe(35);
+    expect(db.prepare("SELECT used_cas, client_id, session_id FROM audit_log").all()).toEqual([{ used_cas: null, client_id: null, session_id: null }]);
+    db.close();
+  });
+});

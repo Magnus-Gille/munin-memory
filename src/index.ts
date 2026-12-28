@@ -619,7 +619,8 @@ function getRateLimitIdentity(
 
 /** The header can be an authenticated run handle, so only its digest is stored. */
 function hashSessionHeader(header: string | undefined): string | null {
-  return header === undefined ? null : createHash("sha256").update(header).digest("hex").slice(0, 32);
+  const value = header?.trim();
+  return value ? createHash("sha256").update(value).digest("hex").slice(0, 32) : null;
 }
 
 function deriveAnalyticsSessionId(clientId: string): string {

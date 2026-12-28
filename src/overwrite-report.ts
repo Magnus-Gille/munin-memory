@@ -42,6 +42,7 @@ interface MutationRow {
   client_id: string | null;
   session_id: string | null;
   prev_timestamp: string | null;
+  prev_used_cas: number | null;
   prev_agent_id: string | null;
   prev_client_id: string | null;
   prev_session_id: string | null;
@@ -52,8 +53,11 @@ type PreviousWriter = "same" | "other_principal" | "other_session" | "unknown";
 function previousWriter(row: MutationRow): PreviousWriter {
   if (row.prev_agent_id === null) return "unknown";
   if (row.prev_agent_id !== row.agent_id) return "other_principal";
-  if (row.client_id !== null && row.prev_client_id !== null && row.client_id !== row.prev_client_id) return "other_session";
-  // No session: written before migration v35, or by an HTTP client that sends none.
+  // Not a recorded tool call: written before migration v35, or by the server itself.
+  if (row.prev_used_cas === null) return "unknown";
+  // Only stdio has no client ID, so a missing one still differs from an HTTP client.
+  if (row.client_id !== row.prev_client_id) return "other_session";
+  // An HTTP client that sends no session header.
   if (row.session_id === null || row.prev_session_id === null) return "unknown";
   return row.prev_session_id === row.session_id ? "same" : "other_session";
 }
@@ -75,6 +79,7 @@ export function buildOverwriteReport(db: Database.Database, days: number, now: s
        SELECT timestamp, agent_id, namespace, key, action, used_cas, client_id, session_id,
               LAG(timestamp) OVER entry AS prev_timestamp,
               LAG(agent_id) OVER entry AS prev_agent_id,
+              LAG(used_cas) OVER entry AS prev_used_cas,
               LAG(client_id) OVER entry AS prev_client_id,
               LAG(session_id) OVER entry AS prev_session_id
          FROM audit_log
