@@ -1597,12 +1597,20 @@ describe("circuit breaker", () => {
     _setApiKey("test-key");
     _setWorkerDb(db);
 
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("API error")));
+    const savedEnabled = _consolidationConfig.enabled;
+    _consolidationConfig.enabled = true;
+    const fetchMock = vi.fn().mockRejectedValue(new Error("API error"));
+    vi.stubGlobal("fetch", fetchMock);
     try {
+      // Available first, so the tripped breaker is the only reason it stops being so.
+      expect(isConsolidationAvailable()).toBe(true);
       await processConsolidationBatch();
+      expect(fetchMock).toHaveBeenCalled();
       expect(getConsolidationHealth()).toMatchObject({ failures: failCount, circuit_breaker_tripped: true });
       expect(isConsolidationAvailable()).toBe(false);
     } finally {
+      _consolidationConfig.enabled = savedEnabled;
+      _resetHealthState();
       vi.unstubAllGlobals();
       _setApiKey(null);
       _setWorkerDb(null);

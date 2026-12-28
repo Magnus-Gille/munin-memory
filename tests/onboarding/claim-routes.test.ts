@@ -109,11 +109,20 @@ describe("POST /setup/claim", () => {
     ds.save(makeState());
     const app = makeClaimApp();
     const timers = vi.spyOn(globalThis, "setTimeout");
-    const res = await request(app)
-      .post("/setup/claim")
-      .send(`claimCode=${CLAIM_CODE}`);
-    const restart = timers.mock.calls.find(([, delay]) => delay === 60_000)?.[0];
-    timers.mockRestore();
+    let res: request.Response;
+    let restart: (() => void) | undefined;
+    try {
+      res = await request(app)
+        .post("/setup/claim")
+        .send(`claimCode=${CLAIM_CODE}`);
+    } finally {
+      const index = timers.mock.calls.findIndex(([, delay]) => delay === 60_000);
+      if (index >= 0) {
+        restart = timers.mock.calls[index][0];
+        clearTimeout(timers.mock.results[index].value);
+      }
+      timers.mockRestore();
+    }
 
     expect(res.status).toBe(200);
     expect(res.text).toContain("Setup Complete");
