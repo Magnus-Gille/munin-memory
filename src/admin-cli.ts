@@ -15,6 +15,7 @@
  *   munin-admin classification set-floor <namespace-pattern> <classification>
  *   munin-admin classification audit [namespace-prefix]
  *   munin-admin analytics overwrites [--days <n>]
+ *   munin-admin doctor run
  *
  * Global flags:
  *   --db <path>     Database path. Precedence: --db > MUNIN_MEMORY_DB_PATH
@@ -29,6 +30,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { hashTokenForStorage } from "./token-hash.js";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { describeDoctorFailure, runDoctorChecks } from "./doctor.js";
 import { buildOverwriteReport } from "./overwrite-report.js";
 import { pathToFileURL } from "node:url";
 import { deriveClientSecretWrapKey, rewrapClientSecrets } from "./oauth.js";
@@ -1185,6 +1187,10 @@ Usage:
   munin-admin analytics overwrites [--days <n>]
       How often state entries are replaced without compare-and-swap when another
       writer made the replaced version. Counts per namespace root; default 30 days.
+  munin-admin doctor run
+      Write, read back and search for a random phrase as every active principal, then
+      undo it. Names the first step that fails; exit 1 on failure. Semantic search is
+      only covered by the running server's own self-test.
   munin-admin oauth-clients list [--principal <principal-id>]
   munin-admin oauth-clients remove <oauth-client-id> [--purge]
   munin-admin oauth-clients clear <principal-id>
@@ -2002,22 +2008,23 @@ function handleBearerRevoke(
 // Main
 // ---------------------------------------------------------------------------
 
-const VALID_RESOURCES = new Set(["principals", "oauth-clients", "classification", "bearer", "analytics"]);
+const VALID_RESOURCES = new Set(["principals", "oauth-clients", "classification", "bearer", "analytics", "doctor"]);
 
 const RESOURCE_COMMANDS: Record<string, string> = {
   "oauth-clients": "list, remove, clear, rewrap-secrets",
   "classification": "list-floors, set-floor, audit",
   "bearer": "list, rotate, revoke",
   "analytics": "overwrites",
+  "doctor": "run",
   "principals": "list, show, add, revoke, update, rotate-token, test",
 };
 
 function validateResourceAndCommand(parsed: ParsedArgs): void {
   if (!VALID_RESOURCES.has(parsed.resource ?? "")) {
     if (!parsed.resource) {
-      console.error("Missing resource. Expected: munin-admin principals|classification|oauth-clients|bearer|analytics <command>");
+      console.error("Missing resource. Expected: munin-admin principals|classification|oauth-clients|bearer|analytics|doctor <command>");
     } else {
-      console.error(`Unknown resource: ${parsed.resource}. Expected: principals, classification, oauth-clients, bearer, or analytics`);
+      console.error(`Unknown resource: ${parsed.resource}. Expected: principals, classification, oauth-clients, bearer, analytics, or doctor`);
     }
     console.error("\nRun 'munin-admin --help' for usage.");
     process.exit(1);
@@ -2119,6 +2126,28 @@ function dispatchAnalytics(
   const days = Number(parsed.flags.get("--days") ?? "30");
   if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error("--days must be a whole number from 1 to 3650.");
   handleOverwriteReport(db, days, parsed.json);
+}
+
+function dispatchDoctor(db: Database.Database, parsed: ParsedArgs): void {
+  if (parsed.command !== "run") {
+    console.error(`Unknown doctor command: ${parsed.command}`);
+    console.error("\nRun 'munin-admin --help' for usage.");
+    process.exit(1);
+  }
+  const report = runDoctorChecks(db);
+  if (parsed.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    for (const probe of report.probes) {
+      const blocked = probe.blocked_by_classification.length > 0
+        ? `; blocked by classification: ${probe.blocked_by_classification.join(", ")}`
+        : "";
+      console.log(`${probe.outcome.toUpperCase()}  ${probe.principal_id} (${probe.access}), ${probe.namespaces_tested} namespace(s) tested${blocked}`);
+    }
+    for (const failure of report.failures) console.log(`\n${describeDoctorFailure(failure)}`);
+  }
+  // Not process.exit: the caller still closes the database.
+  if (report.status !== "pass") process.exitCode = 1;
 }
 
 function dispatchPrincipals(
@@ -2228,6 +2257,8 @@ function main(): void {
       dispatchClassification(db, parsed);
     } else if (parsed.resource === "analytics") {
       dispatchAnalytics(db, parsed);
+    } else if (parsed.resource === "doctor") {
+      dispatchDoctor(db, parsed);
     } else {
       dispatchPrincipals(db, parsed);
     }

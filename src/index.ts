@@ -31,6 +31,7 @@ import { buildServerInstructions, REGISTERED_TOOL_NAMES, registerTools } from ".
 import { resolveResponseMode, resolveToolProfile } from "./surface.js";
 import { initEmbeddings, startEmbeddingWorker, stopEmbeddingWorker } from "./embeddings.js";
 import { initConsolidation, startConsolidationWorker, stopConsolidationWorker } from "./consolidation.js";
+import { startDoctor, stopDoctor } from "./doctor.js";
 import { getConfiguredLegacyBearerTransportType, resolveAccessContext } from "./access.js";
 import type { AccessContext } from "./access.js";
 import { getLibrarianConfigWarnings, type LibrarianRuntimeConfig } from "./librarian.js";
@@ -1266,6 +1267,7 @@ async function main() {
 
   if (transportMode === "http") {
     await startHttp(database);
+    startDoctor(database);
   } else {
     await startStdio(database);
   }
@@ -1411,6 +1413,7 @@ function shutdown(exitCode = 0): Promise<void> {
   shutdownStarted = true;
   stopMaintenancePruneTimer(cleanupTimerId);
   cleanupTimerId = undefined;
+  stopDoctor();
   return runGracefulShutdown({
     httpServer: activeHttpServer,
     stopAccessLog: stopDefaultAccessLog,

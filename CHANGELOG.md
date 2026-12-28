@@ -10,6 +10,14 @@ changelog is the canonical record of what moved.
 
 ### Added
 
+- Memory self-test (MUNIN-442). Every hour the HTTP server writes a random phrase as each
+  active principal, reads it back, and finds it with lexical and semantic search, inside a
+  transaction that is always rolled back. A failure names the principal, the namespace and
+  the exact step, in the server log, a new `doctor` section of `memory_health` and the
+  owner's `memory_orient` maintenance list. `munin-admin doctor run` runs it on demand
+  (without semantic search). `MUNIN_DOCTOR_INTERVAL_MINUTES` sets the interval; `0` turns
+  it off.
+
 - `munin-admin analytics overwrites [--days <n>]` reports, per namespace root, how often a
   state entry was replaced without `expected_updated_at` when another principal, client or
   session had written the replaced version (MUNIN-471). Migration v35 adds three nullable

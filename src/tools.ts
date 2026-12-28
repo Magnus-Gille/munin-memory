@@ -1,3 +1,4 @@
+import { describeDoctorFailure, getLastDoctorReport } from "./doctor.js";
 import { getPublicValidationMessage, reportUnexpectedError } from "./internal/public-errors.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -7967,7 +7968,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "memory_health",
     description:
-      "Owner-only, read-only memory-engine health snapshot. Sections: `embedding`, `size`, `retrieval`, `classification`, `maintenance`, `consolidation`, `security_events`; each degrades independently (`section.ok: false`, top-level `partial: true`). Contract: `docs/memory-health.schema.json` (`schema_version: 2`).",
+      "Owner-only, read-only memory-engine health snapshot. Sections: `embedding`, `size`, `retrieval`, `classification`, `maintenance`, `consolidation`, `security_events`, `doctor`; each degrades independently (`section.ok: false`, top-level `partial: true`). See `docs/memory-health.schema.json` (`schema_version: 2`).",
     inputSchema: {
       type: "object" as const,
       properties: {},
@@ -8522,6 +8523,21 @@ function computeEntryInsight(row: {
   };
 }
 
+const DOCTOR_NOT_RUN = { status: "not_run", checked_at: null, semantic: "unavailable", probes: [], failures: [] };
+
+function addDoctorMaintenanceItem(items: MaintenanceItem[], sortKeys: Map<MaintenanceItem, string>): void {
+  const failures = getLastDoctorReport()?.failures ?? [];
+  if (failures.length === 0) return;
+  const more = failures.length > 1 ? ` (${failures.length - 1} more in memory_health)` : "";
+  const item: MaintenanceItem = {
+    namespace: null,
+    issue: "memory_self_test_failed",
+    suggestion: `Memory self-test: ${describeDoctorFailure(failures[0])}${more}`,
+  };
+  sortKeys.set(item, "");
+  items.push(item);
+}
+
 // ---------------------------------------------------------------------------
 // memory_health — injectable section overrides for testing (M2)
 // ---------------------------------------------------------------------------
@@ -8541,6 +8557,7 @@ interface HealthSectionOverrides {
   maintenance?: HealthSectionLoader;
   consolidation?: HealthSectionLoader;
   security_events?: HealthSectionLoader;
+  doctor?: HealthSectionLoader;
 }
 
 let _healthSectionOverrides: HealthSectionOverrides | null = null;
@@ -8873,6 +8890,8 @@ export function registerTools(
                   maintenanceSortKey.set(cbItem, "");
                   maintenanceNeeded.push(cbItem);
                 }
+
+                addDoctorMaintenanceItem(maintenanceNeeded, maintenanceSortKey);
 
                 // Block 3: Retrieved-but-unused signal — entries repeatedly shown in search
                 // results with zero follow-through over the rolling window.
@@ -13755,6 +13774,11 @@ export function registerTools(
               // not here — security_events is scoped to content-policy events, not access-control telemetry.
               buildSection("security_events", () => {
                 return { ...getSecurityEventCounts(db, isOwner) };
+              });
+
+              // --- Section 8: doctor ---
+              buildSection("doctor", () => {
+                return { ...(getLastDoctorReport() ?? DOCTOR_NOT_RUN) };
               });
 
               return okResult("health", {

@@ -34,7 +34,8 @@
         "classification": { "$ref": "#/$defs/classification" },
         "maintenance": { "$ref": "#/$defs/maintenance" },
         "consolidation": { "$ref": "#/$defs/consolidation" },
-        "security_events": { "$ref": "#/$defs/security_events" }
+        "security_events": { "$ref": "#/$defs/security_events" },
+        "doctor": { "$ref": "#/$defs/doctor" }
       }
     }
   },
@@ -281,6 +282,22 @@
           "cross_zone_blocks_30d"
         ]
       },
+      "else": { "$ref": "#/$defs/degradedSection" }
+    },
+    "doctor": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "status": { "enum": ["pass", "fail", "not_run"] },
+        "checked_at": { "type": ["string", "null"], "format": "date-time" },
+        "semantic": { "enum": ["tested", "unavailable"] },
+        "probes": { "type": "array", "items": { "type": "object" } },
+        "failures": { "type": "array", "items": { "type": "object" } }
+      },
+      "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+      "then": { "required": ["status", "checked_at", "semantic", "probes", "failures"] },
       "else": { "$ref": "#/$defs/degradedSection" }
     }
   }

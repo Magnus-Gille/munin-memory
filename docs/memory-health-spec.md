@@ -118,6 +118,23 @@ Flat (no `counts` nesting). All integers, all required when `ok: true`.
 | `cross_zone_blocks_7d` | integer | yes | |
 | `cross_zone_blocks_30d` | integer | yes | |
 
+### `doctor`
+Latest memory self-test (MUNIN-442). Additive and not required by the schema, so older
+servers validate too. The section itself stays `ok: true` when the self-test fails; read
+`status` for the verdict.
+
+| Field | Type | Required | Notes |
+|---|---|:--:|---|
+| `ok` | boolean | yes | |
+| `status` | `"pass"` \| `"fail"` \| `"not_run"` | yes | `not_run` until the first run after a start, on stdio servers, and when `MUNIN_DOCTOR_INTERVAL_MINUTES=0`. A run that only met a busy database keeps the previous result. |
+| `checked_at` | string \| null | yes | When the latest run finished. |
+| `semantic` | `"tested"` \| `"unavailable"` | yes | `unavailable` when the embedding model is off or not loaded. |
+| `probes` | array | yes | One per principal and access path: `{ principal_id, access: "oauth" \| "token", outcome: "pass" \| "fail" \| "read_only" \| "skipped", namespaces_tested, blocked_by_classification: string[] }`. |
+| `failures` | array | yes | `{ principal_id, access, namespace, step, detail, hint }`, where `step` is `access_rules`, `classification`, `write`, `read`, `lexical_search`, `semantic_index` or `semantic_search`. |
+
+The self-test does not exercise a client's own credential or transport, and because it
+rolls back it does not prove that a commit survives on disk.
+
 ## Deferred (not yet emitted)
 
 All previously-deferred fields are now emitted (#161):
