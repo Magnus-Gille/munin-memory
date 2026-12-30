@@ -246,11 +246,6 @@ export const BRIDGE_RETRY_SAFE_TOOL_NAMES: readonly string[] = [
   "memory_attention",
   "memory_status",
   "memory_health",
-  "memory_narrative",
-  "memory_commitments",
-  "memory_patterns",
-  "memory_handoff",
-  "memory_insights",
 ];
 
 /**
@@ -261,10 +256,6 @@ export const BRIDGE_RETRY_SAFE_TOOL_NAMES: readonly string[] = [
  * - memory_log: appends a new entry on every call, so a repeat duplicates it.
  * - memory_update_status: mutating write with CAS semantics, like memory_write.
  * - memory_delete: confirm flow consumes a token; a repeat is not idempotent.
- * - memory_extract: may persist proposals to the review inbox (duplicates).
- * - memory_review: approve/decline/undo mutate memory truth or proposal state.
- * - memory_retrieval_feedback: records feedback rows on every call.
- * - memory_consolidate: runs LLM synthesis and writes entries; costly and mutating.
  * - memory_code_health: append writes evidence while export creates a snapshot,
  *   so the tool cannot be safely classified by its mixed action payload here.
  */
@@ -273,10 +264,6 @@ export const BRIDGE_NEVER_RETRY_TOOL_NAMES: readonly string[] = [
   "memory_log",
   "memory_update_status",
   "memory_delete",
-  "memory_extract",
-  "memory_review",
-  "memory_retrieval_feedback",
-  "memory_consolidate",
   "memory_code_health",
 ];
 

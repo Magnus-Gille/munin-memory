@@ -424,11 +424,4 @@ describe("secret masking in retrieval telemetry (#409)", () => {
     expect(feedback.query_text).toBe("find [REDACTED]");
     expect(redactSecrets(`find ${FIXTURE_TOKEN}`)).toBe("find [REDACTED]");
   });
-
-  it("memory_retrieval_feedback persists a masked query", async () => {
-    const result = await call("memory_retrieval_feedback", { feedback_type: "bad_results", query: `find ${FIXTURE_TOKEN}` });
-    expect(result.ok).toBe(true);
-    const row = db.prepare("SELECT query_text FROM retrieval_feedback").get() as { query_text: string };
-    expect(row.query_text).toBe("find [REDACTED]");
-  });
 });

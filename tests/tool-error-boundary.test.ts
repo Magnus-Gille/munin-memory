@@ -5,7 +5,6 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import * as storage from "../src/db.js";
 import * as librarian from "../src/librarian.js";
 import { PublicValidationError } from "../src/internal/public-errors.js";
-import { _consolidationConfig } from "../src/consolidation.js";
 import { registerTools, _setHealthSectionOverridesForTesting } from "../src/tools.js";
 
 const privateDetail = "PRIVATE_BACKEND_DETAIL /srv/private/customer.sqlite bearer-secret-placeholder";
@@ -78,15 +77,13 @@ describe("unexpected MCP exception boundary", () => {
     expect(storage.readState(db, "projects/boundary", "fact")?.content).toBe("A normal durable decision.");
   });
 
-  it.each(["memory_write", "memory_update_status", "memory_extract"])(
+  it.each(["memory_write", "memory_update_status"])(
     "does not mistake a classification lookup failure for validation in %s", async (name) => {
       vi.spyOn(process.stderr, "write").mockReturnValue(true);
       vi.spyOn(librarian, "resolveNamespaceClassificationFloor").mockImplementation(() => { throw new Error(privateDetail); });
-      const args = name === "memory_extract"
-        ? { conversation_text: "We decided to preserve all audit evidence.", namespace_hint: "projects/boundary", persist: true }
-        : name === "memory_update_status"
-          ? { namespace: "projects/boundary", phase: "Testing", lifecycle: "active" }
-          : { namespace: "projects/boundary", key: "fact", content: "A normal durable decision." };
+      const args = name === "memory_update_status"
+        ? { namespace: "projects/boundary", phase: "Testing", lifecycle: "active" }
+        : { namespace: "projects/boundary", key: "fact", content: "A normal durable decision." };
       const { payload } = await call(name, args);
       expect(payload.error).toBe("internal_error");
       expect(JSON.stringify(payload)).not.toContain(privateDetail);
@@ -186,25 +183,5 @@ describe("unexpected MCP exception boundary", () => {
     const { payload } = await call("memory_code_health", { action: "export", namespace: "projects/boundary" });
     expect(payload.error).toBe("internal_error");
     expect(JSON.stringify(payload)).not.toContain(privateDetail);
-  });
-
-  it.each([new Error(privateDetail), privateDetail, hostile])("does not serialize or log unexpected consolidation provider failures (%#)", async (thrown) => {
-    const previousEnabled = _consolidationConfig.enabled;
-    _consolidationConfig.enabled = true;
-    vi.stubEnv("MUNIN_LLM_BASE_URL", "http://127.0.0.1:1/v1");
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown));
-    const diagnostic = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      storage.appendLog(db, "projects/boundary", "We decided to preserve audit evidence for this project.", []);
-      const { payload } = await call("memory_consolidate", { namespace: "projects/boundary" });
-      expect(payload.error).toBe("synthesis_error");
-      expect(JSON.stringify(payload)).not.toContain(privateDetail);
-      expect(payload.message).toContain("error reference");
-      expect(diagnostic.mock.calls.flat().join(" ")).not.toContain(privateDetail);
-      expect(warning.mock.calls.flat().join(" ")).not.toContain(privateDetail);
-    } finally {
-      _consolidationConfig.enabled = previousEnabled;
-    }
   });
 });

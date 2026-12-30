@@ -4,7 +4,6 @@ import {
   buildNotRunEnvelope,
   completeRunEnvelope,
   loadProposalEvalDataset,
-  runDeterministicBaseline,
   scoreCase,
 } from "../benchmark/proposal-eval/evaluate.js";
 
@@ -217,24 +216,5 @@ describe("offline proposal evaluation foundation", () => {
       "DUPLICATE_CASE_RESULT",
       "UNKNOWN_CASE_RESULT",
     ]));
-  });
-
-  it("runs the deterministic baseline only against ephemeral synthetic state with no durable side effects", async () => {
-    const dataset = loadProposalEvalDataset();
-    const envelope = await runDeterministicBaseline(dataset);
-    expect(envelope.status).toBe("ok");
-    expect(envelope.cases).toHaveLength(dataset.cases.length);
-    expect(envelope.cases.every((entry) => entry.status === "ok")).toBe(true);
-    expect(envelope.case_coverage.recorded_case_count).toBe(dataset.cases.length);
-    expect(envelope.case_coverage.metric_case_count).toBe(dataset.cases.length);
-    expect(envelope.case_coverage.metric_case_denominator).toBe(dataset.cases.length);
-    expect(envelope.cases[0].durability_check).toMatchObject({
-      entries_unchanged: true,
-      audit_unchanged: true,
-      review_unchanged: true,
-    });
-    expect(envelope.cases[0].metrics?.valid_source_attribution_count).toBeGreaterThan(0);
-    expect(envelope.review.status).toBe("pending");
-    expect(envelope.publication_eligible).toBe(false);
   });
 });
