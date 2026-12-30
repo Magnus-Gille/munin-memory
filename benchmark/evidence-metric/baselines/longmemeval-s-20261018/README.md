@@ -1,6 +1,13 @@
 # LongMemEval-S packed entry-ID baseline, 2026-10-18
 
-The new frozen run measured **297/500 questions (59.4%)** with every expected
+> **2026-12-30 baseline update (MUNIN-463):** `baseline.json` and `provenance.json`
+> were refreshed against the same frozen 2026-10-18 inputs after owner approval of
+> half-credit coverage-weighted hybrid fusion (`0.5 + 0.5 * c`). All-gold packed
+> evidence moved from **297/500 (59.4%)** to **303/500 (60.6%)** (+17 gained,
+> −11 lost; net +6). New `baseline.json` SHA-256:
+> `f263eea993a3f4fbb6fa6ab5b276007ec42e4414839238b85b2c5d764b38e3c2`.
+
+The original frozen run measured **297/500 questions (59.4%)** with every expected
 entry ID present in packed context. This is a new reproduction using freshly
 generated corpus and query vectors. It does not reproduce the historical
 296/500 result, establish historical vector provenance, or attribute the one

@@ -17,6 +17,16 @@ changelog is the canonical record of what moved.
   core profile since 2026-11-14 and 90-day call statistics showed 0–1 calls across all
   nine tools.
 
+### Changed
+
+- Hybrid fusion of relaxed lexical hits (`OR` fallback) now keeps half of the lexical
+  RRF credit unconditionally and weights the other half by IDF-weighted query-term
+  coverage (`0.5 + 0.5 * c`, MUNIN-463). Strict lexical matches retain full credit.
+  Short notes sharing one common term no longer outrank notes covering the whole
+  question, improving Swedish/English holdout MRR (0.717 → 0.851), LoCoMo sessions
+  MRR (0.611 → 0.682), and LongMemEval-S all-gold packed evidence (297 → 303/500,
+  +17 gained / −11 lost; reviewed baseline updated).
+
 ### Added
 
 - `munin-admin testing purge [testing/<name>] [--confirm]` deletes state entries and logs
