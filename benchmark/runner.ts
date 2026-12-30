@@ -520,7 +520,11 @@ export async function executeQuery(
       namespace: scopeNamespace,
       maxDistance: getSemanticMaxDistance(),
     }));
-    const fused = fuseHybridResults(capCandidates(lexicalResults), capCandidates(semanticResults));
+    const fused = fuseHybridResults(
+      capCandidates(lexicalResults),
+      capCandidates(semanticResults),
+      relaxed ? relaxedQuery : null,
+    );
     return { entries: capCandidates(fused).map((r) => r.entry), relaxed, effectiveMode: "hybrid" };
   }
   const hybridScored = queryEntriesHybridScored(db, {

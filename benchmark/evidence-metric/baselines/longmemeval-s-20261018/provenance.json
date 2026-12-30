@@ -3,15 +3,15 @@
   "measurement": "new_reproduction_not_historical_provenance",
   "baseline": {
     "path": "baseline.json",
-    "bytes": 634600,
-    "sha256": "a705dee0e10c66409bac95404f7b78bed576a7b84facaf77e25c0debb2204e96",
+    "bytes": 632749,
+    "sha256": "f263eea993a3f4fbb6fa6ab5b276007ec42e4414839238b85b2c5d764b38e3c2",
     "quality_state": "not_measured",
     "quality_state_meaning": "Initial measured report with no prior-baseline comparison; original bytes are retained."
   },
   "summary": {
     "query_count": 500,
-    "all_gold_count": 297,
-    "all_gold_rate": 0.594,
+    "all_gold_count": 303,
+    "all_gold_rate": 0.606,
     "truncated_query_count": 500
   },
   "metric_limitation": "Entry-ID presence in packed context is a proxy, not full content/span coverage. A truncated first block still counts as present; budget.truncated exposes this limitation.",
@@ -205,22 +205,22 @@
       }
     },
     "lineage": {
-      "source_revision": "fb00719b07651d7bf935314840773662a51363fe",
+      "source_revision": "adba0a145b8778cdcbe0ff8e500999ec25b17109",
       "source_sha256": {
         "benchmark/evidence-metric/clock.ts": "2deee6c189965f3360fea50d362f3947cb83b67cb5a80101f610458b1fcc0709",
-        "benchmark/evidence-metric/metric.ts": "56f794ff548e3b69509c8c42f0c067d16df39491207d2682c7edcd88186edd50",
-        "benchmark/evidence-metric/evaluate.ts": "501334b1417b52d3439f76ab682ce66a0451e62228451d835569dfdf0d7ad192",
-        "benchmark/evidence-metric/run.ts": "d076faef77700f273ec8b3e26aedd04ac32895b5136a98cbda0721ea437e2507",
-        "benchmark/runner.ts": "bdab225b528e786e78533762b765db1995eda08900e213d4c32cd0195c860d0f",
+        "benchmark/evidence-metric/metric.ts": "d44d19c503a70ff1e1f39432fb5ad1398f1ce278d2b5d54af25d84cf3215f24d",
+        "benchmark/evidence-metric/evaluate.ts": "b2c6c140722a6b9c569fcad1a442d3b64356a94293ddc63976d681e7b13c436a",
+        "benchmark/evidence-metric/run.ts": "0c25f06e433e906ff1bce8d8a14c5d2cf4368bf6b083cabb0d0bde41296cc6dd",
+        "benchmark/runner.ts": "0a041087cdfc736c17671f0a9ef45f9778a7346133b0e6642894c8daf36ff852",
         "benchmark/scorer.ts": "b3be69bc5e53bbfe55c467c3e6970e5f9b680663bc2f7b9e0033bdafc329a4a7",
         "benchmark/types.ts": "4e4b56d3fa354e8893f21d4c46b9922cf541ed55f05900271e39bea8fcb37afe",
-        "benchmark/answer-quality/serialize.ts": "62aafa28483575c463fe266edbb6afb1aac8aabcc3ddd03c9ea42f2bc9c8ff56",
-        "src/db.ts": "46dd110081935107f495cccb920a0641d64b59c63a7bebebb04a687cdef8c1e2",
-        "src/migrations.ts": "745cff868e39e1d6ae9188b4d3c137adea7e102dec299fc590d7b5b6cd2d2f46",
-        "src/embeddings.ts": "cd76122c34327d6051d5f6ae9ed6b5828615886d7ff166f68938cc1de6124e88",
-        "src/internal/reranker.ts": "47ed1a2f6322301ec00ec97ec0f8c143feb14210ddcacf8d32ab7191274104a9",
+        "benchmark/answer-quality/serialize.ts": "871d7692d5bd37fd6e28d1075172eee67f00770edad144a1b26c3564a67947d1",
+        "src/db.ts": "0e4aca1fa4f12541394fceb350701eb1c9af3691589a71f926ffcf7f0f8d8533",
+        "src/migrations.ts": "20f23f64006ca29705d47f2aede87eb630b685ff08ba6f7d75b91ecbbf80bb55",
+        "src/embeddings.ts": "c01c4bf70f8ce6c838ae5dcf7c6958b17ddc2364085ba532d1fb5002c46aa47a",
+        "src/internal/reranker.ts": "1dbfdb27cb722ce8ace1efbb09c7e359ea602ca705d2d06ce83ed6979fc2629f",
         "src/internal/retrieval-shared.ts": "14d95fbf815516308d8b24d580157aff489f7789c1632f9ecc10f0bcdec3ac7a",
-        "src/internal/hybrid-fusion.ts": "1b458a9e06d490d3f96bb9abb58f4c6cd2af7a4f921bf57ceeeb2c083fb9c73c",
+        "src/internal/hybrid-fusion.ts": "08c921b0379ab977c22dc630778c23c33aa3a243b3c8d9633c0c06726d1b691a",
         "src/internal/query-probe.ts": "8c5c6ae269dbddb0aac9bdfd48b066e10b4a59a15a68b3785c07ca1b1bbcbdd5",
         "src/internal/namespace-filter.ts": "cd4af85278c0a29cdd3c0d2238142f903c0ad4c3b61a838eab4a355fa13f1c96"
       }
@@ -244,7 +244,7 @@
     "gained_question_ids": [],
     "lost_question_ids": [],
     "source_revision": "fb00719b07651d7bf935314840773662a51363fe",
-    "baseline_sha256": "a705dee0e10c66409bac95404f7b78bed576a7b84facaf77e25c0debb2204e96"
+    "baseline_sha256": "f263eea993a3f4fbb6fa6ab5b276007ec42e4414839238b85b2c5d764b38e3c2"
   },
   "review_status": "reviewed_local_baseline"
 }
