@@ -103,13 +103,7 @@ describe("MCP tool surface token budget", () => {
     }
     // Destructive and owner-only flows stay explicit.
     expect(description("memory_delete")).toContain("delete_token");
-    expect(description("memory_consolidate")).toContain("confirm_token");
-    for (const name of ["memory_consolidate", "memory_retrieval_feedback", "memory_health"]) {
-      expect(description(name), `${name} should stay labelled owner-only`).toContain("Owner-only");
-    }
-    // Review: only approve mutates, and principal scope never crosses principals.
-    expect(description("memory_review")).toContain("Only `approve` changes memory");
-    expect(description("memory_review")).toContain("never another principal");
+    expect(description("memory_health")).toContain("Owner-only");
     // Pagination and expiry rules the model must follow.
     expect(description("memory_query")).toContain("next_cursor");
     expect(description("memory_query")).toContain("include_expired");
@@ -121,19 +115,6 @@ describe("MCP tool surface token budget", () => {
     const property = (name: string, prop: string) =>
       ((byName.get(name)?.inputSchema.properties as Record<string, { description?: string }> | undefined)?.[prop]
         ?.description) ?? "";
-
-    // memory_review preview: read-only effect fields, optional fields, and error omission.
-    const review = byName.get("memory_review")?.description ?? "";
-    for (const fragment of [
-      "preview_wrote_memory:false",
-      "approval_would_write_memory",
-      "`approval_error` and `persisted_status` are optional",
-      "`exact_operation` may be omitted",
-      "`payload_expired`",
-      "omit effect fields",
-    ]) {
-      expect(review, `memory_review should mention ${fragment}`).toContain(fragment);
-    }
 
     // memory_code_health: CAS source and export continuation.
     expect(property("memory_code_health", "expected_updated_at")).toContain("exact current `updated_at`");

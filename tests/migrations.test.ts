@@ -1,9 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import Database from "better-sqlite3";
 import { unlinkSync, existsSync } from "node:fs";
 import * as sqliteVec from "sqlite-vec";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { ownerContext } from "../src/access.js";
 import {
   runMigrations,
   getSchemaVersion,
@@ -12,9 +10,10 @@ import {
   splitCamelCaseTokens,
 } from "../src/migrations.js";
 import { initDatabase, writeState, readState, queryEntries } from "../src/db.js";
-import { registerTools } from "../src/tools.js";
 import {
   createReviewProposal,
+  getReviewProposal,
+  listReviewProposals,
   pruneReviewProposals,
 } from "../src/review-inbox.js";
 import { createTestStorage } from "./helpers/test-storage.js";
@@ -69,29 +68,6 @@ function insertLegacyReceipt(
     values.principal, values.key, values.tool, values.namespace, "hash",
     values.entryId, "2026-10-10T00:00:00.000Z", values.classification ?? "internal",
   );
-}
-
-function makeReviewCall(db: Database.Database) {
-  const server = new Server(
-    { name: "migration-review-test", version: "0.0.1" },
-    { capabilities: { tools: {} } },
-  );
-  registerTools(server, db, undefined, ownerContext());
-  return async (name: string, args: Record<string, unknown> = {}) => {
-    const handler = (
-      server as unknown as { _requestHandlers: Map<string, Function> }
-    )._requestHandlers.get("tools/call");
-    const response = await handler!({
-      method: "tools/call",
-      params: {
-        name,
-        arguments: name === "memory_review" && args.scope === undefined
-          ? { ...args, scope: "principal" }
-          : args,
-      },
-    });
-    return JSON.parse((response as { content: Array<{ text: string }> }).content[0].text) as Record<string, unknown>;
-  };
 }
 
 beforeEach(() => {
@@ -399,63 +375,46 @@ describe("runMigrations", () => {
       payload_purged_at: expect.any(String),
     });
 
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-08-01T12:00:00.000Z"));
-    try {
-      const call = makeReviewCall(db);
-      const listed = await call("memory_review", { action: "list" }) as {
-        proposals: Array<Record<string, unknown>>;
-      };
-      const listedTimeout = listed.proposals.find(({ id }) => id === timeoutId);
-      expect(listedTimeout).toMatchObject({
-        id: timeoutId,
-        status: "expired",
-        current_operation: null,
-        source_excerpt: null,
-      });
-      expect(JSON.stringify(listedTimeout)).not.toContain(operationContent);
-      expect(JSON.stringify(listedTimeout)).not.toContain(sourceExcerpt);
+    // memory_review was removed (MUNIN-488); verify the purged payload stays
+    // unexposed through the review-inbox accessors instead.
+    const listedTimeout = listReviewProposals(db, "owner").find(({ id }) => id === timeoutId);
+    expect(listedTimeout).toMatchObject({
+      id: timeoutId,
+      status: "expired",
+      current_operation: null,
+      source_excerpt: null,
+    });
+    expect(JSON.stringify(listedTimeout)).not.toContain(operationContent);
+    expect(JSON.stringify(listedTimeout)).not.toContain(sourceExcerpt);
 
-      const inspected = await call("memory_review", {
-        action: "get",
-        proposal_id: timeoutId,
-      });
-      expect(inspected).toMatchObject({
-        id: timeoutId,
-        status: "expired",
-        current_operation: null,
-        source_excerpt: null,
-      });
-      expect(JSON.stringify(inspected)).not.toContain(operationContent);
-      expect(JSON.stringify(inspected)).not.toContain(sourceExcerpt);
+    const inspected = getReviewProposal(db, timeoutId, "owner");
+    expect(inspected).toMatchObject({
+      id: timeoutId,
+      status: "expired",
+      current_operation: null,
+      source_excerpt: null,
+    });
+    expect(JSON.stringify(inspected)).not.toContain(operationContent);
+    expect(JSON.stringify(inspected)).not.toContain(sourceExcerpt);
 
-      const beforePreview = db.prepare(
-        `SELECT status, terminal_at, updated_at, payload_purged_at,
-                current_operation, source_excerpt
-         FROM review_proposals WHERE id = ?`,
-      ).get(timeoutId);
-      const preview = await call("memory_review", {
-        action: "preview",
-        proposal_id: timeoutId,
-      });
-      expect(preview).toMatchObject({
-        proposal_id: timeoutId,
-        status: "expired",
-        preview_wrote_memory: false,
-        approval_would_write_memory: false,
-      });
-      expect(preview).not.toHaveProperty("exact_operation");
-      expect(JSON.stringify(preview)).not.toContain(operationContent);
-      expect(JSON.stringify(preview)).not.toContain(sourceExcerpt);
-      expect(db.prepare(
-        `SELECT status, terminal_at, updated_at, payload_purged_at,
-                current_operation, source_excerpt
-         FROM review_proposals WHERE id = ?`,
-      ).get(timeoutId)).toEqual(beforePreview);
-    } finally {
-      vi.useRealTimers();
-      db.close();
-    }
+    // Reading a proposal must not resurrect or mutate the purged payload.
+    const beforeRead = db.prepare(
+      `SELECT status, terminal_at, updated_at, payload_purged_at,
+              current_operation, source_excerpt
+       FROM review_proposals WHERE id = ?`,
+    ).get(timeoutId);
+    expect(getReviewProposal(db, timeoutId, "owner")).toMatchObject({
+      id: timeoutId,
+      status: "expired",
+      current_operation: null,
+      source_excerpt: null,
+    });
+    expect(db.prepare(
+      `SELECT status, terminal_at, updated_at, payload_purged_at,
+              current_operation, source_excerpt
+       FROM review_proposals WHERE id = ?`,
+    ).get(timeoutId)).toEqual(beforeRead);
+    db.close();
   });
 
   it("skips already-applied migrations", () => {

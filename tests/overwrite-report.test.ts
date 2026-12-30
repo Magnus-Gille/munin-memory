@@ -4,7 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { ownerContext, type AccessContext } from "../src/access.js";
 import { initDatabase, writeState } from "../src/db.js";
 import { buildOverwriteReport } from "../src/overwrite-report.js";
-import { createReviewProposal } from "../src/review-inbox.js";
+import { approveReviewProposal, createReviewProposal } from "../src/review-inbox.js";
 import { registerTools } from "../src/tools.js";
 import { createTestStorage } from "./helpers/test-storage.js";
 
@@ -110,7 +110,32 @@ describe("blind overwrite measurement (MUNIN-471)", () => {
       confidence: 0.9, reasons: [], sourceRefs: [], sourceExcerpt: "two", sourceHash: "sha256:x",
       createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
     });
-    await agent("session-b")("memory_review", { action: "approve", proposal_id: proposal.id, scope: "principal" });
+    // memory_review was removed (MUNIN-488); approve through the review-inbox
+    // function directly, applying the proposal as session-b with no CAS.
+    const approved = approveReviewProposal(
+      db,
+      proposal.id,
+      "owner",
+      (approvedProposal) => {
+        const operation = approvedProposal.current_operation;
+        if (!operation || operation.action !== "memory_write") {
+          return { outcome: "conflict", code: "invalid_operation", detail: "Expected a memory_write proposal." };
+        }
+        const written = writeState(
+          db, operation.namespace, operation.key, operation.content, operation.tags ?? [], "owner",
+          undefined, undefined,
+          { provenance: { callerCas: false, sessionId: "session-b" } },
+        );
+        return {
+          outcome: "applied",
+          entryId: written.id!,
+          entryUpdatedAt: written.updated_at!,
+          priorEntrySnapshot: null,
+        };
+      },
+      new Date().toISOString(),
+    );
+    expect(approved.status).toBe("approved");
     await agent("session-a")("memory_write", { ...entry, content: "three" });
     expect(report()).toMatchObject([{ updates: 2, without_cas: 2, replaced_other_session: 2, previous_writer_unknown: 0 }]);
   });

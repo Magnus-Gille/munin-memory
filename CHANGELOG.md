@@ -8,6 +8,15 @@ changelog is the canonical record of what moved.
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking (pre-1.0):** Removed 9 unused MCP tools from the server tool surface and
+  stdio bridge (`memory_insights`, `memory_retrieval_feedback`, `memory_handoff`,
+  `memory_narrative`, `memory_commitments`, `memory_patterns`, `memory_extract`,
+  `memory_review`, and `memory_consolidate`; MUNIN-488). Production has run the 8-tool
+  core profile since 2026-11-14 and 90-day call statistics showed 0–1 calls across all
+  nine tools.
+
 ### Changed
 
 - Hybrid fusion of relaxed lexical hits (`OR` fallback) now keeps half of the lexical
