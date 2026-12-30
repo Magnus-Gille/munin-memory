@@ -15,15 +15,17 @@ export default defineConfig({
       provider: "v8",
       include: ["src/**"],
       reporter: ["text-summary", "json-summary"],
-      // Ratchet floors: supported Node 22/24 CI measured 90.39% statements,
-      // 85.66% branches, 93.98% functions and 91.80% lines for the #396 quality
-      // round (run 40101900171, up from 90.05/85.41/93.76/91.48 for #342).
+      // Ratchet floors: recalibrated after MUNIN-488 removed 9 unused MCP tools
+      // (~4,877 lines of ~96%-covered dead code in src/tools.ts), which shifted
+      // the weighted average without regressing coverage on surviving modules
+      // (CI measured 88.87% statements, 84.20% branches, 92.85% functions,
+      // 90.38% lines on PR #482; src/tools.ts itself stays at 95.2% lines).
       // Raise with measured improvements; never lower to admit a regression.
       thresholds: {
-        statements: 90.3,
-        branches: 85.6,
-        functions: 93.9,
-        lines: 91.7,
+        statements: 88.8,
+        branches: 84.1,
+        functions: 92.8,
+        lines: 90.3,
       },
     },
   },
